@@ -206,6 +206,9 @@ pub const MAX_PENDING_JOBS: usize = 64;
 /// Fixed capacity of the scheduled transport activation queue.
 pub const MAX_SCHEDULED_EVENTS: usize = 64;
 
+/// Fixed capacity of the realtime-owned outbound event buffer.
+pub const MAX_CALLBACK_EVENTS: usize = 256;
+
 /// Errors returned by [`GrimoireCore`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -228,6 +231,11 @@ pub enum CoreError {
     },
     /// Unknown transaction ID.
     UnknownTx(u64),
+    /// Transaction already reached a different terminal status.
+    TxAlreadyTerminal {
+        /// Transaction ID.
+        tx_id: u64,
+    },
     /// Actionable unsupported capability (e.g., monolithic job without worker, or VST3 on Web).
     Unsupported {
         /// What is unsupported and why.
@@ -250,6 +258,9 @@ impl fmt::Display for CoreError {
                 write!(f, "{kind} queue full (capacity {capacity})")
             }
             CoreError::UnknownTx(id) => write!(f, "unknown transaction {id}"),
+            CoreError::TxAlreadyTerminal { tx_id } => {
+                write!(f, "transaction {tx_id} is already terminal")
+            }
             CoreError::Unsupported { reason } => write!(f, "unsupported: {reason}"),
         }
     }
@@ -288,8 +299,16 @@ impl PluginHost for NullPluginHost {
 struct ScheduledTransport {
     seq: u64,
     activation_frame: u64,
+    generation: u64,
+    project: ProjectId,
     playing: bool,
     tone_hz: f32,
+}
+
+#[derive(Clone, Copy)]
+struct TxEntry {
+    project: ProjectId,
+    status: TxStatus,
 }
 
 struct QueuedJob {
@@ -303,7 +322,7 @@ pub struct GrimoireCore<H: PluginHost> {
     plugins: H,
     active_project: Option<ProjectId>,
     project_revision: u64,
-    pending_txs: BTreeMap<u64, TxStatus>,
+    pending_txs: BTreeMap<u64, TxEntry>,
     next_tx_id: u64,
     next_seq: u64,
     generation: u64,
@@ -312,9 +331,10 @@ pub struct GrimoireCore<H: PluginHost> {
     playing: bool,
     tone_hz: f32,
     rendered_frames: u64,
-    scheduled: Vec<ScheduledTransport>,
+    scheduled: VecDeque<ScheduledTransport>,
     jobs: VecDeque<QueuedJob>,
-    events: Vec<CoreEvent>,
+    events: VecDeque<CoreEvent>,
+    dropped_callback_events: u64,
 }
 
 impl<H: PluginHost> GrimoireCore<H> {
@@ -341,10 +361,24 @@ impl<H: PluginHost> GrimoireCore<H> {
             playing: false,
             tone_hz: 0.0,
             rendered_frames: 0,
-            scheduled: Vec::with_capacity(MAX_SCHEDULED_EVENTS),
+            scheduled: VecDeque::with_capacity(MAX_SCHEDULED_EVENTS),
             jobs: VecDeque::with_capacity(MAX_PENDING_JOBS),
-            events: Vec::with_capacity(MAX_SCHEDULED_EVENTS),
+            events: VecDeque::with_capacity(MAX_CALLBACK_EVENTS),
+            dropped_callback_events: 0,
         }
+    }
+
+    fn push_event(&mut self, ev: CoreEvent) {
+        if self.events.len() < MAX_CALLBACK_EVENTS {
+            self.events.push_back(ev);
+        } else {
+            self.dropped_callback_events += 1;
+        }
+    }
+
+    /// Number of outbound events dropped due to bounded callback event capacity.
+    pub fn dropped_callback_events(&self) -> u64 {
+        self.dropped_callback_events
     }
 
     /// Plugin backend name.
@@ -373,9 +407,9 @@ impl<H: PluginHost> GrimoireCore<H> {
         &self.tempo_map
     }
 
-    /// Drains deterministic [`CoreEvent`]s.
+    /// Drains deterministic [`CoreEvent`]s while preserving pre-allocated buffer capacity.
     pub fn drain_events(&mut self) -> Vec<CoreEvent> {
-        std::mem::take(&mut self.events)
+        self.events.drain(..).collect()
     }
 
     /// Submits a typed [`CoreCommand`] under `budget`.
@@ -397,39 +431,52 @@ impl<H: PluginHost> GrimoireCore<H> {
                 project,
                 initial_revision,
             } => {
+                if self.active_project.is_some() {
+                    self.generation += 1;
+                }
+                self.scheduled.clear();
+                self.playing = false;
+                self.tone_hz = 0.0;
                 self.active_project = Some(project);
                 self.project_revision = initial_revision;
-                self.events.push(CoreEvent::ProjectOpened {
+                self.push_event(CoreEvent::ProjectOpened {
                     project,
                     revision: initial_revision,
                 });
             }
             CoreCommand::CloseProject => {
+                self.generation += 1;
+                self.scheduled.clear();
                 self.active_project = None;
                 self.project_revision = 0;
                 self.playing = false;
-                self.events.push(CoreEvent::ProjectClosed);
+                self.tone_hz = 0.0;
+                self.push_event(CoreEvent::ProjectClosed);
             }
             CoreCommand::Play {
                 activation_frame,
                 tone_hz,
             } => {
-                if self.active_project.is_none() {
+                let Some(project) = self.active_project else {
                     return Err(CoreError::NoProjectOpen);
-                }
+                };
                 if self.scheduled.len() >= MAX_SCHEDULED_EVENTS {
                     return Err(CoreError::QueueFull {
                         kind: "scheduled_events",
                         capacity: MAX_SCHEDULED_EVENTS,
                     });
                 }
-                self.scheduled.push(ScheduledTransport {
+                self.scheduled.push_back(ScheduledTransport {
                     seq,
                     activation_frame,
+                    generation: self.generation,
+                    project,
                     playing: true,
                     tone_hz,
                 });
-                self.scheduled.sort_by_key(|s| (s.activation_frame, s.seq));
+                self.scheduled
+                    .make_contiguous()
+                    .sort_by_key(|s| (s.activation_frame, s.seq));
                 return Ok(ActivationStamp {
                     seq,
                     activation_frame,
@@ -437,19 +484,26 @@ impl<H: PluginHost> GrimoireCore<H> {
                 });
             }
             CoreCommand::Stop { activation_frame } => {
+                let Some(project) = self.active_project else {
+                    return Err(CoreError::NoProjectOpen);
+                };
                 if self.scheduled.len() >= MAX_SCHEDULED_EVENTS {
                     return Err(CoreError::QueueFull {
                         kind: "scheduled_events",
                         capacity: MAX_SCHEDULED_EVENTS,
                     });
                 }
-                self.scheduled.push(ScheduledTransport {
+                self.scheduled.push_back(ScheduledTransport {
                     seq,
                     activation_frame,
+                    generation: self.generation,
+                    project,
                     playing: false,
                     tone_hz: 0.0,
                 });
-                self.scheduled.sort_by_key(|s| (s.activation_frame, s.seq));
+                self.scheduled
+                    .make_contiguous()
+                    .sort_by_key(|s| (s.activation_frame, s.seq));
                 return Ok(ActivationStamp {
                     seq,
                     activation_frame,
@@ -502,7 +556,7 @@ impl<H: PluginHost> GrimoireCore<H> {
             };
             if front.job_generation != self.generation {
                 let stale = self.jobs.pop_front().expect("front exists");
-                self.events.push(CoreEvent::JobCancelled {
+                self.push_event(CoreEvent::JobCancelled {
                     job_id: stale.job_id,
                     job_generation: stale.job_generation,
                 });
@@ -513,8 +567,9 @@ impl<H: PluginHost> GrimoireCore<H> {
             done += take;
             if front.remaining_units == 0 {
                 let finished = self.jobs.pop_front().expect("front exists");
-                self.events
-                    .push(CoreEvent::JobCompleted { job_id: finished.job_id });
+                self.push_event(CoreEvent::JobCompleted {
+                    job_id: finished.job_id,
+                });
             }
         }
         let remaining: u32 = self.jobs.iter().map(|j| j.remaining_units).sum();
@@ -526,59 +581,77 @@ impl<H: PluginHost> GrimoireCore<H> {
 
     /// Begins a storage commit; returns [`TxStatus::Accepted`] and never reports Committed until [`Self::ack_commit`].
     pub fn begin_commit(&mut self, expected_revision: u64) -> Result<TxStatus, CoreError> {
-        if self.active_project.is_none() {
+        let Some(project) = self.active_project else {
             return Err(CoreError::NoProjectOpen);
-        }
+        };
         let tx_id = self.next_tx_id;
         self.next_tx_id += 1;
         let status = TxStatus::Accepted {
             tx_id,
             expected_revision,
         };
-        self.pending_txs.insert(tx_id, status);
-        self.events.push(CoreEvent::TxUpdated(status));
+        self.pending_txs
+            .insert(tx_id, TxEntry { project, status });
+        self.push_event(CoreEvent::TxUpdated(status));
         Ok(status)
     }
 
     /// Queries the status of a previously accepted transaction.
     pub fn tx_status(&self, tx_id: u64) -> Option<TxStatus> {
-        self.pending_txs.get(&tx_id).copied()
+        self.pending_txs.get(&tx_id).map(|e| e.status)
     }
 
     /// Delivers the storage adapter's durable completion acknowledgement (`S-1027` §4).
     pub fn ack_commit(&mut self, tx_id: u64, ack: CommitAck) -> Result<TxStatus, CoreError> {
-        if !self.pending_txs.contains_key(&tx_id) {
+        let Some(entry) = self.pending_txs.get(&tx_id).copied() else {
             return Err(CoreError::UnknownTx(tx_id));
-        }
-        let status = match ack {
-            CommitAck::Committed { revision } => {
-                self.project_revision = revision;
-                TxStatus::Committed { tx_id, revision }
-            }
+        };
+        let next_status = match ack {
+            CommitAck::Committed { revision } => TxStatus::Committed { tx_id, revision },
             CommitAck::RevisionConflict { actual_revision } => TxStatus::RevisionConflict {
                 tx_id,
                 actual_revision,
             },
             CommitAck::Cancelled => TxStatus::Cancelled { tx_id },
         };
-        self.pending_txs.insert(tx_id, status);
-        self.events.push(CoreEvent::TxUpdated(status));
-        Ok(status)
+        if !matches!(entry.status, TxStatus::Accepted { .. }) {
+            if entry.status == next_status {
+                return Ok(entry.status);
+            }
+            return Err(CoreError::TxAlreadyTerminal { tx_id });
+        }
+        if let CommitAck::Committed { revision } = ack
+            && self.active_project == Some(entry.project)
+        {
+            self.project_revision = revision;
+        }
+        self.pending_txs.insert(
+            tx_id,
+            TxEntry {
+                project: entry.project,
+                status: next_status,
+            },
+        );
+        self.push_event(CoreEvent::TxUpdated(next_status));
+        Ok(next_status)
     }
 
     /// Renders `frames` of deterministic mono PCM into `out` (applying scheduled activations at exact frames).
     pub fn render_block(&mut self, out: &mut [f32]) {
         for sample in out.iter_mut() {
             let f = self.rendered_frames;
-            // Activate all commands due at frame `f` in acceptance sequence order
-            while let Some(next) = self.scheduled.first().copied() {
+            // Activate only commands due at frame `f` that still belong to the active project & generation.
+            while let Some(next) = self.scheduled.front().copied() {
                 if next.activation_frame > f {
                     break;
                 }
-                self.scheduled.remove(0);
+                self.scheduled.pop_front();
+                if next.generation != self.generation || Some(next.project) != self.active_project {
+                    continue;
+                }
                 self.playing = next.playing;
                 self.tone_hz = next.tone_hz;
-                self.events.push(CoreEvent::TransportChanged {
+                self.push_event(CoreEvent::TransportChanged {
                     playing: self.playing,
                     stamp: ActivationStamp {
                         seq: next.seq,
@@ -1047,5 +1120,141 @@ mod tests {
             wb,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn s1027_stale_scheduled_transport_refused_before_dsp_mutation() {
+        let mut core = GrimoireCore::new(NullPluginHost, 48_000);
+        let wb = WorkBudget {
+            max_units: 4,
+            has_background_executor: true,
+        };
+        core.submit(
+            CoreCommand::OpenProject {
+                project: ProjectId(1),
+                initial_revision: 1,
+            },
+            wb,
+        )
+        .unwrap();
+        core.submit(
+            CoreCommand::Play {
+                activation_frame: 8,
+                tone_hz: 440.0,
+            },
+            wb,
+        )
+        .unwrap();
+        core.bump_generation();
+        let _ = core.drain_events();
+
+        let mut out = [0.0f32; 16];
+        core.render_block(&mut out);
+        assert!(
+            out.iter().all(|&s| s == 0.0),
+            "stale generation Play must not mutate PCM"
+        );
+        assert!(
+            core.drain_events().is_empty(),
+            "stale generation Play must not emit TransportChanged"
+        );
+    }
+
+    #[test]
+    fn s1027_callback_events_bounded_and_zero_alloc_after_drain() {
+        let mut core = GrimoireCore::new(NullPluginHost, 48_000);
+        let wb = WorkBudget {
+            max_units: 64,
+            has_background_executor: true,
+        };
+        core.submit(
+            CoreCommand::OpenProject {
+                project: ProjectId(9),
+                initial_revision: 1,
+            },
+            wb,
+        )
+        .unwrap();
+        let _ = core.drain_events();
+        let cap_before = core.events.capacity();
+        assert!(cap_before >= MAX_CALLBACK_EVENTS);
+
+        // Overflow outbound event buffer intentionally across multiple cycles
+        for cycle in 0..5 {
+            for j in 0..MAX_PENDING_JOBS {
+                core.submit(
+                    CoreCommand::EnqueueJob {
+                        job_id: (cycle * 100 + j) as u64,
+                        job_generation: core.generation(),
+                        units: 1,
+                        monolithic: false,
+                    },
+                    wb,
+                )
+                .unwrap();
+            }
+            let _ = core.pump_work(wb);
+        }
+        assert!(core.dropped_callback_events() > 0);
+        assert_eq!(core.events.len(), MAX_CALLBACK_EVENTS);
+        assert_eq!(core.events.capacity(), cap_before);
+        let drained = core.drain_events();
+        assert_eq!(drained.len(), MAX_CALLBACK_EVENTS);
+        assert_eq!(core.events.capacity(), cap_before);
+    }
+
+    #[test]
+    fn s1027_late_tx_ack_for_closed_project_does_not_mutate_new_project_and_rejects_conflicting_reack()
+    {
+        let mut core = GrimoireCore::new(NullPluginHost, 48_000);
+        let wb = WorkBudget {
+            max_units: 4,
+            has_background_executor: true,
+        };
+        core.submit(
+            CoreCommand::OpenProject {
+                project: ProjectId(10),
+                initial_revision: 4,
+            },
+            wb,
+        )
+        .unwrap();
+        let TxStatus::Accepted { tx_id: tx_a, .. } = core.begin_commit(4).unwrap() else {
+            panic!("expected Accepted");
+        };
+
+        core.submit(CoreCommand::CloseProject, wb).unwrap();
+        core.submit(
+            CoreCommand::OpenProject {
+                project: ProjectId(20),
+                initial_revision: 41,
+            },
+            wb,
+        )
+        .unwrap();
+
+        // Late ack for Project 10 must preserve its terminal status without clobbering Project 20.
+        let late = core
+            .ack_commit(tx_a, CommitAck::Committed { revision: 5 })
+            .unwrap();
+        assert_eq!(
+            late,
+            TxStatus::Committed {
+                tx_id: tx_a,
+                revision: 5
+            }
+        );
+        assert_eq!(core.project_revision(), 41);
+
+        // Identical re-ack is idempotent; conflicting terminal re-ack is refused.
+        assert_eq!(
+            core.ack_commit(tx_a, CommitAck::Committed { revision: 5 })
+                .unwrap(),
+            late
+        );
+        assert!(matches!(
+            core.ack_commit(tx_a, CommitAck::Cancelled),
+            Err(CoreError::TxAlreadyTerminal { tx_id }) if tx_id == tx_a
+        ));
     }
 }
