@@ -1,0 +1,12 @@
+[package]
+name = "grimoire-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Host-driven, sans-thread DAW engine core (S-1027): typed commands, opaque storage IDs, bounded cooperative work, and split storage transactions."
+
+[dependencies]
+orrery-time = { git = "https://github.com/signalsandsorcery/orrery-musical-time.git", rev = "bcb4a387671c3c01b27d247794dd94d3bcda75eb" }

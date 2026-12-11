@@ -1,0 +1,14 @@
+[package]
+name = "grimoire-rpc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "JSON-RPC 2.0 wire and storage-scheme adapter over grimoire-core."
+
+[dependencies]
+grimoire-core = { path = "../grimoire-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
