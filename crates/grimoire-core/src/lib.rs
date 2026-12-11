@@ -391,9 +391,11 @@ impl<H: PluginHost> GrimoireCore<H> {
         self.generation
     }
 
-    /// Advances device/session generation (invalidating in-flight jobs from older generations).
+    /// Advances device/session generation (purging stale scheduled activations on the control side).
     pub fn bump_generation(&mut self) -> u64 {
         self.generation += 1;
+        self.scheduled
+            .retain(|s| s.generation == self.generation && Some(s.project) == self.active_project);
         self.generation
     }
 
@@ -1256,5 +1258,79 @@ mod tests {
             core.ack_commit(tx_a, CommitAck::Cancelled),
             Err(CoreError::TxAlreadyTerminal { tx_id }) if tx_id == tx_a
         ));
+    }
+
+    #[test]
+    fn s1027_generation_rollover_purges_stale_scheduled_queue_for_new_admission() {
+        let mut core = GrimoireCore::new(NullPluginHost, 48_000);
+        let wb = WorkBudget {
+            max_units: 4,
+            has_background_executor: true,
+        };
+        core.submit(
+            CoreCommand::OpenProject {
+                project: ProjectId(1),
+                initial_revision: 1,
+            },
+            wb,
+        )
+        .unwrap();
+
+        // Fill scheduled queue to capacity in generation 1
+        for _ in 0..MAX_SCHEDULED_EVENTS {
+            core.submit(
+                CoreCommand::Play {
+                    activation_frame: 10_000,
+                    tone_hz: 220.0,
+                },
+                wb,
+            )
+            .unwrap();
+        }
+        assert!(matches!(
+            core.submit(
+                CoreCommand::Play {
+                    activation_frame: 10_001,
+                    tone_hz: 220.0,
+                },
+                wb,
+            ),
+            Err(CoreError::QueueFull {
+                kind: "scheduled_events",
+                capacity: MAX_SCHEDULED_EVENTS
+            })
+        ));
+
+        // Roll over generation: stale gen-1 activations are purged so gen-2 admits & renders
+        let gen2 = core.bump_generation();
+        assert_eq!(gen2, 2);
+        let _ = core.drain_events();
+
+        let stamp = core
+            .submit(
+                CoreCommand::Play {
+                    activation_frame: 0,
+                    tone_hz: 440.0,
+                },
+                wb,
+            )
+            .expect("gen-2 Play must admit after generation rollover");
+        assert_eq!(stamp.generation, 2);
+
+        let mut out = [0.0f32; 16];
+        core.render_block(&mut out);
+        assert!(out.iter().any(|&s| s.abs() > 0.05));
+        let events = core.drain_events();
+        assert_eq!(
+            events,
+            vec![CoreEvent::TransportChanged {
+                playing: true,
+                stamp: ActivationStamp {
+                    seq: stamp.seq,
+                    activation_frame: 0,
+                    generation: 2,
+                },
+            }]
+        );
     }
 }
