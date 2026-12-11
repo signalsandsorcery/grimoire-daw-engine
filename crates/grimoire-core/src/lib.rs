@@ -700,4 +700,151 @@ mod tests {
         core.render_block(&mut out);
         assert!(out.iter().any(|&s| s.abs() > 0.05));
     }
+
+    #[test]
+    fn s1027_stress_command_burst_work_budget_and_two_schedule_parity() {
+        let run_burst = |block_size: usize, max_units: u32| -> (Vec<f32>, Vec<CoreEvent>, u64) {
+            let mut core = GrimoireCore::new(NullPluginHost, 48_000);
+            let wb = WorkBudget {
+                max_units,
+                has_background_executor: true,
+            };
+            core.submit(
+                CoreCommand::OpenProject {
+                    project: ProjectId(42),
+                    initial_revision: 1,
+                },
+                wb,
+            )
+            .unwrap();
+
+            // Burst 64 jobs across 4 generation epochs, asserting stale-gen refusal at each bump
+            let mut stale_refused = 0usize;
+            for epoch in 1..=4u64 {
+                if epoch > 1 {
+                    core.bump_generation();
+                    let stale = core.submit(
+                        CoreCommand::EnqueueJob {
+                            job_id: epoch * 1000,
+                            job_generation: epoch - 1,
+                            units: 3,
+                            monolithic: false,
+                        },
+                        wb,
+                    );
+                    assert!(matches!(stale, Err(CoreError::StaleGeneration { .. })));
+                    stale_refused += 1;
+                }
+                for j in 0..16u64 {
+                    core.submit(
+                        CoreCommand::EnqueueJob {
+                            job_id: epoch * 100 + j,
+                            job_generation: epoch,
+                            units: 2,
+                            monolithic: false,
+                        },
+                        wb,
+                    )
+                    .unwrap();
+                }
+            }
+            assert_eq!(stale_refused, 3);
+
+            // Interleave 32 commit acks (both Committed and RevisionConflict)
+            let mut rev = 1u64;
+            for i in 0..32u64 {
+                let TxStatus::Accepted { tx_id, .. } = core.begin_commit(rev).unwrap() else {
+                    panic!("expected Accepted");
+                };
+                if i % 4 == 3 {
+                    core.ack_commit(
+                        tx_id,
+                        CommitAck::RevisionConflict {
+                            actual_revision: rev,
+                        },
+                    )
+                    .unwrap();
+                    assert!(matches!(
+                        core.tx_status(tx_id),
+                        Some(TxStatus::RevisionConflict { .. })
+                    ));
+                } else {
+                    rev += 1;
+                    core.ack_commit(tx_id, CommitAck::Committed { revision: rev })
+                        .unwrap();
+                }
+            }
+
+            // Interleaved Play/Stop bursts with bounded cooperative pumping during rendering
+            for k in 0..16u64 {
+                let start = 64 + k * 256;
+                core.submit(
+                    CoreCommand::Play {
+                        activation_frame: start,
+                        tone_hz: 220.0 + (k as f32) * 15.0,
+                    },
+                    wb,
+                )
+                .unwrap();
+                core.submit(
+                    CoreCommand::Stop {
+                        activation_frame: start + 192,
+                    },
+                    wb,
+                )
+                .unwrap();
+            }
+
+            let total_frames = 4608;
+            let mut pcm = vec![0.0f32; total_frames];
+            for chunk in pcm.chunks_mut(block_size) {
+                let _ = core.pump_work(wb);
+                core.render_block(chunk);
+            }
+            while core.pump_work(wb).remaining > 0 {}
+
+            (pcm, core.drain_events(), core.project_revision())
+        };
+
+        // Schedule A: 128-frame AudioWorklet quantum, 2-unit cooperative budget
+        let (pcm_a, events_a, rev_a) = run_burst(128, 2);
+        // Schedule B: 512-frame Desktop block, 16-unit cooperative budget
+        let (pcm_b, events_b, rev_b) = run_burst(512, 16);
+
+        assert_eq!(rev_a, 25);
+        assert_eq!(rev_a, rev_b);
+        assert_eq!(pcm_a, pcm_b, "burst PCM must be bit-identical across schedules");
+
+        let transport_a: Vec<_> = events_a
+            .iter()
+            .filter(|e| matches!(e, CoreEvent::TransportChanged { .. }))
+            .collect();
+        let transport_b: Vec<_> = events_b
+            .iter()
+            .filter(|e| matches!(e, CoreEvent::TransportChanged { .. }))
+            .collect();
+        assert_eq!(transport_a, transport_b);
+        assert_eq!(transport_a.len(), 32);
+
+        let jobs_a: Vec<_> = events_a
+            .iter()
+            .filter(|e| matches!(e, CoreEvent::JobCompleted { .. }))
+            .collect();
+        let jobs_b: Vec<_> = events_b
+            .iter()
+            .filter(|e| matches!(e, CoreEvent::JobCompleted { .. }))
+            .collect();
+        assert_eq!(jobs_a, jobs_b);
+        assert_eq!(jobs_a.len(), 64);
+
+        let txs_a: Vec<_> = events_a
+            .iter()
+            .filter(|e| matches!(e, CoreEvent::TxUpdated(_)))
+            .collect();
+        let txs_b: Vec<_> = events_b
+            .iter()
+            .filter(|e| matches!(e, CoreEvent::TxUpdated(_)))
+            .collect();
+        assert_eq!(txs_a, txs_b);
+    }
 }
