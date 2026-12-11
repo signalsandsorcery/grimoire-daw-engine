@@ -189,9 +189,22 @@ pub enum CoreEvent {
         /// Job ID.
         job_id: u64,
     },
+    /// Queued cooperative job was cancelled because the session/device generation advanced.
+    JobCancelled {
+        /// Job ID.
+        job_id: u64,
+        /// Stale generation under which the job was queued.
+        job_generation: u64,
+    },
     /// Storage transaction status updated.
     TxUpdated(TxStatus),
 }
+
+/// Fixed capacity of the cooperative job queue (`S-1027` bounded-callback invariant).
+pub const MAX_PENDING_JOBS: usize = 64;
+
+/// Fixed capacity of the scheduled transport activation queue.
+pub const MAX_SCHEDULED_EVENTS: usize = 64;
 
 /// Errors returned by [`GrimoireCore`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -205,6 +218,13 @@ pub enum CoreError {
         job_generation: u64,
         /// Current core generation.
         current_generation: u64,
+    },
+    /// Fixed-capacity callback/work queue is full.
+    QueueFull {
+        /// Queue name (`"jobs"` or `"scheduled_events"`).
+        kind: &'static str,
+        /// Fixed capacity.
+        capacity: usize,
     },
     /// Unknown transaction ID.
     UnknownTx(u64),
@@ -226,6 +246,9 @@ impl fmt::Display for CoreError {
                 f,
                 "stale generation {job_generation} (current {current_generation})"
             ),
+            CoreError::QueueFull { kind, capacity } => {
+                write!(f, "{kind} queue full (capacity {capacity})")
+            }
             CoreError::UnknownTx(id) => write!(f, "unknown transaction {id}"),
             CoreError::Unsupported { reason } => write!(f, "unsupported: {reason}"),
         }
@@ -271,6 +294,7 @@ struct ScheduledTransport {
 
 struct QueuedJob {
     job_id: u64,
+    job_generation: u64,
     remaining_units: u32,
 }
 
@@ -317,9 +341,9 @@ impl<H: PluginHost> GrimoireCore<H> {
             playing: false,
             tone_hz: 0.0,
             rendered_frames: 0,
-            scheduled: Vec::new(),
-            jobs: VecDeque::new(),
-            events: Vec::new(),
+            scheduled: Vec::with_capacity(MAX_SCHEDULED_EVENTS),
+            jobs: VecDeque::with_capacity(MAX_PENDING_JOBS),
+            events: Vec::with_capacity(MAX_SCHEDULED_EVENTS),
         }
     }
 
@@ -393,6 +417,12 @@ impl<H: PluginHost> GrimoireCore<H> {
                 if self.active_project.is_none() {
                     return Err(CoreError::NoProjectOpen);
                 }
+                if self.scheduled.len() >= MAX_SCHEDULED_EVENTS {
+                    return Err(CoreError::QueueFull {
+                        kind: "scheduled_events",
+                        capacity: MAX_SCHEDULED_EVENTS,
+                    });
+                }
                 self.scheduled.push(ScheduledTransport {
                     seq,
                     activation_frame,
@@ -407,6 +437,12 @@ impl<H: PluginHost> GrimoireCore<H> {
                 });
             }
             CoreCommand::Stop { activation_frame } => {
+                if self.scheduled.len() >= MAX_SCHEDULED_EVENTS {
+                    return Err(CoreError::QueueFull {
+                        kind: "scheduled_events",
+                        capacity: MAX_SCHEDULED_EVENTS,
+                    });
+                }
                 self.scheduled.push(ScheduledTransport {
                     seq,
                     activation_frame,
@@ -437,8 +473,15 @@ impl<H: PluginHost> GrimoireCore<H> {
                         reason: "monolithic job requires a background worker executor".into(),
                     });
                 }
+                if self.jobs.len() >= MAX_PENDING_JOBS {
+                    return Err(CoreError::QueueFull {
+                        kind: "jobs",
+                        capacity: MAX_PENDING_JOBS,
+                    });
+                }
                 self.jobs.push_back(QueuedJob {
                     job_id,
+                    job_generation,
                     remaining_units: units.max(1),
                 });
             }
@@ -457,6 +500,14 @@ impl<H: PluginHost> GrimoireCore<H> {
             let Some(front) = self.jobs.front_mut() else {
                 break;
             };
+            if front.job_generation != self.generation {
+                let stale = self.jobs.pop_front().expect("front exists");
+                self.events.push(CoreEvent::JobCancelled {
+                    job_id: stale.job_id,
+                    job_generation: stale.job_generation,
+                });
+                continue;
+            }
             let take = front.remaining_units.min(budget.max_units - done);
             front.remaining_units -= take;
             done += take;
@@ -835,7 +886,18 @@ mod tests {
             .filter(|e| matches!(e, CoreEvent::JobCompleted { .. }))
             .collect();
         assert_eq!(jobs_a, jobs_b);
-        assert_eq!(jobs_a.len(), 64);
+        assert_eq!(jobs_a.len(), 16);
+
+        let cancelled_a: Vec<_> = events_a
+            .iter()
+            .filter(|e| matches!(e, CoreEvent::JobCancelled { .. }))
+            .collect();
+        let cancelled_b: Vec<_> = events_b
+            .iter()
+            .filter(|e| matches!(e, CoreEvent::JobCancelled { .. }))
+            .collect();
+        assert_eq!(cancelled_a, cancelled_b);
+        assert_eq!(cancelled_a.len(), 48);
 
         let txs_a: Vec<_> = events_a
             .iter()
@@ -846,5 +908,144 @@ mod tests {
             .filter(|e| matches!(e, CoreEvent::TxUpdated(_)))
             .collect();
         assert_eq!(txs_a, txs_b);
+    }
+
+    #[test]
+    fn s1027_queued_job_cancelled_when_generation_bumps() {
+        let mut core = GrimoireCore::new(NullPluginHost, 48_000);
+        let wb = WorkBudget {
+            max_units: 2,
+            has_background_executor: true,
+        };
+        core.submit(
+            CoreCommand::OpenProject {
+                project: ProjectId(7),
+                initial_revision: 1,
+            },
+            wb,
+        )
+        .unwrap();
+
+        // Queue a 5-unit job under generation 1 and partially pump 2 units.
+        core.submit(
+            CoreCommand::EnqueueJob {
+                job_id: 99,
+                job_generation: 1,
+                units: 5,
+                monolithic: false,
+            },
+            wb,
+        )
+        .unwrap();
+        let p1 = core.pump_work(wb);
+        assert_eq!(p1.units_done, 2);
+        assert_eq!(p1.remaining, 3);
+
+        // Advance generation; already-queued job 99 must be cancelled, never completed.
+        core.bump_generation();
+        let p2 = core.pump_work(wb);
+        assert_eq!(p2.units_done, 0);
+        assert_eq!(p2.remaining, 0);
+
+        let events = core.drain_events();
+        assert!(events.contains(&CoreEvent::JobCancelled {
+            job_id: 99,
+            job_generation: 1,
+        }));
+        assert!(!events.iter().any(|e| matches!(e, CoreEvent::JobCompleted { job_id: 99 })));
+    }
+
+    #[test]
+    fn s1027_saturation_enforces_fixed_callback_capacity() {
+        let mut core = GrimoireCore::new(NullPluginHost, 48_000);
+        let wb = WorkBudget {
+            max_units: 8,
+            has_background_executor: true,
+        };
+        core.submit(
+            CoreCommand::OpenProject {
+                project: ProjectId(8),
+                initial_revision: 1,
+            },
+            wb,
+        )
+        .unwrap();
+
+        // Saturate both fixed-capacity queues (`MAX_PENDING_JOBS` and `MAX_SCHEDULED_EVENTS`).
+        for i in 0..MAX_PENDING_JOBS {
+            core.submit(
+                CoreCommand::EnqueueJob {
+                    job_id: i as u64,
+                    job_generation: 1,
+                    units: 1,
+                    monolithic: false,
+                },
+                wb,
+            )
+            .unwrap();
+        }
+        let job_overflow = core.submit(
+            CoreCommand::EnqueueJob {
+                job_id: 999,
+                job_generation: 1,
+                units: 1,
+                monolithic: false,
+            },
+            wb,
+        );
+        assert!(matches!(
+            job_overflow,
+            Err(CoreError::QueueFull {
+                kind: "jobs",
+                capacity: MAX_PENDING_JOBS
+            })
+        ));
+
+        for i in 0..MAX_SCHEDULED_EVENTS {
+            core.submit(
+                CoreCommand::Play {
+                    activation_frame: (i as u64) * 16,
+                    tone_hz: 440.0,
+                },
+                wb,
+            )
+            .unwrap();
+        }
+        let sched_overflow = core.submit(
+            CoreCommand::Stop {
+                activation_frame: 2048,
+            },
+            wb,
+        );
+        assert!(matches!(
+            sched_overflow,
+            Err(CoreError::QueueFull {
+                kind: "scheduled_events",
+                capacity: MAX_SCHEDULED_EVENTS
+            })
+        ));
+
+        // Audio callback still renders cleanly and draining restores capacity.
+        let mut out = [0.0f32; 1024];
+        core.render_block(&mut out);
+        while core.pump_work(wb).remaining > 0 {}
+
+        core.submit(
+            CoreCommand::EnqueueJob {
+                job_id: 1000,
+                job_generation: 1,
+                units: 1,
+                monolithic: false,
+            },
+            wb,
+        )
+        .unwrap();
+        core.submit(
+            CoreCommand::Stop {
+                activation_frame: 2048,
+            },
+            wb,
+        )
+        .unwrap();
     }
 }
