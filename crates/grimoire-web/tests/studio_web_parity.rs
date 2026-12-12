@@ -1,0 +1,253 @@
+//! Equivalent Studio / DAW engine test suite executed against `grimoire-web` (`WebEngine` + C-ABI).
+//!
+//! Covers:
+//! 1. Zero audio-thread allocations/reallocs/frees across 128-frame AudioWorklet quantums.
+//! 2. Bit-identical 128-frame vs 512-frame block-size parity + safety limiter ceiling (`<= 0.72`).
+//! 3. Extreme / non-finite parameter clamping (`NaN`, `INFINITY`, out-of-range) -> finite PCM.
+//! 4. `grimoire-rpc` JSON-RPC 2.0 wire protocol & error codes (`-32700`, `-32600`, `-32001`).
+//! 5. `Tapestry` OPFS sequential split-transaction commits & snapshot readback parity.
+//! 6. C-ABI WASM export roundtrip (`grimoire_init`..`grimoire_rpc`..`grimoire_dealloc`).
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use grimoire_web::{
+    WebEngine, grimoire_alloc, grimoire_dealloc, grimoire_init, grimoire_out_ptr, grimoire_peak,
+    grimoire_play, grimoire_render, grimoire_rpc, grimoire_rpc_out_len, grimoire_save_snapshot,
+    grimoire_set_delay_mix, grimoire_set_eq_freq, grimoire_set_track_gain, grimoire_set_track_mute,
+    grimoire_stop, grimoire_test_plugin,
+};
+use summoner_web::LoadResolution;
+
+thread_local! {
+    static IN_AUDIO: Cell<bool> = const { Cell::new(false) };
+}
+
+static AUDIO_ALLOCS: AtomicUsize = AtomicUsize::new(0);
+static AUDIO_REALLOCS: AtomicUsize = AtomicUsize::new(0);
+static AUDIO_FREES: AtomicUsize = AtomicUsize::new(0);
+
+struct CountingAlloc;
+
+#[global_allocator]
+static ALLOC: CountingAlloc = CountingAlloc;
+
+// SAFETY: delegates directly to `System` and only increments atomic counters when `IN_AUDIO` is set.
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if IN_AUDIO.with(Cell::get) {
+            AUDIO_ALLOCS.fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: caller guarantees valid `layout`.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if IN_AUDIO.with(Cell::get) {
+            AUDIO_FREES.fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: caller guarantees `ptr` was allocated with `layout`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if IN_AUDIO.with(Cell::get) {
+            AUDIO_REALLOCS.fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: caller guarantees `ptr` and `layout` are valid.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[test]
+fn web_zero_audio_thread_allocations_under_128_frame_worklet_quanta() {
+    let mut eng = WebEngine::new(48_000);
+    assert!(eng.play(220.0));
+    // Warm up first quantum
+    assert_eq!(eng.render(128), 128);
+
+    AUDIO_ALLOCS.store(0, Ordering::Relaxed);
+    AUDIO_REALLOCS.store(0, Ordering::Relaxed);
+    AUDIO_FREES.store(0, Ordering::Relaxed);
+
+    IN_AUDIO.with(|f| f.set(true));
+    for i in 0..64 {
+        eng.set_track_gain(0.5 + (i % 5) as f32 * 0.1);
+        eng.set_eq_freq(2_000.0 + (i % 8) as f32 * 500.0);
+        eng.set_delay_mix(0.1 + (i % 4) as f32 * 0.1);
+        assert_eq!(eng.render(128), 128);
+    }
+    IN_AUDIO.with(|f| f.set(false));
+
+    assert_eq!(AUDIO_ALLOCS.load(Ordering::Relaxed), 0, "audio render allocated!");
+    assert_eq!(
+        AUDIO_REALLOCS.load(Ordering::Relaxed),
+        0,
+        "audio render reallocated!"
+    );
+    assert_eq!(AUDIO_FREES.load(Ordering::Relaxed), 0, "audio render freed!");
+}
+
+#[test]
+fn web_128_vs_512_block_size_bit_identical_parity_and_safety_limiter() {
+    let mut eng_128 = WebEngine::new(48_000);
+    let mut eng_512 = WebEngine::new(48_000);
+
+    for eng in [&mut eng_128, &mut eng_512] {
+        assert!(eng.play(330.0));
+        eng.set_track_gain(1.8); // Drive hard to engage safety limiter
+        eng.set_eq_freq(4_500.0);
+        eng.set_delay_mix(0.35);
+    }
+
+    let mut pcm_128 = Vec::with_capacity(1_024 * 2);
+    for _ in 0..8 {
+        assert_eq!(eng_128.render(128), 128);
+        pcm_128.extend_from_slice(eng_128.output_interleaved(128));
+    }
+
+    let mut pcm_512 = Vec::with_capacity(1_024 * 2);
+    for _ in 0..2 {
+        assert_eq!(eng_512.render(512), 512);
+        pcm_512.extend_from_slice(eng_512.output_interleaved(512));
+    }
+
+    assert_eq!(
+        pcm_128, pcm_512,
+        "WebEngine 128-frame AudioWorklet quantum must match 512-frame block bit-for-bit"
+    );
+    let max_peak = pcm_128.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
+    assert!(
+        max_peak > 0.2 && max_peak <= 0.72,
+        "safety limiter ceiling must hold: {max_peak}"
+    );
+}
+
+#[test]
+fn web_non_finite_and_extreme_dsp_params_clamped_safely() {
+    let mut eng = WebEngine::new(48_000);
+    assert!(eng.play(f32::NAN));
+    eng.set_track_gain(f32::INFINITY);
+    eng.set_eq_freq(-500.0);
+    eng.set_delay_mix(f32::NEG_INFINITY);
+
+    assert_eq!(eng.render(256), 256);
+    for &s in eng.output_interleaved(256) {
+        assert!(s.is_finite(), "non-finite sample leaked: {s}");
+    }
+}
+
+#[test]
+fn web_rpc_wire_protocol_and_error_codes_parity() {
+    let mut eng = WebEngine::new(48_000);
+
+    let ping = std::str::from_utf8(
+        eng.handle_rpc(r#"{"jsonrpc":"2.0","id":1,"method":"system.ping","params":{}}"#),
+    )
+    .unwrap()
+    .to_owned();
+    assert!(ping.contains("\"result\":\"pong\""));
+
+    let ver = std::str::from_utf8(
+        eng.handle_rpc(r#"{"jsonrpc":"2.0","id":2,"method":"system.version","params":{}}"#),
+    )
+    .unwrap()
+    .to_owned();
+    assert!(ver.contains("grimoire-core"));
+
+    let open = std::str::from_utf8(
+        eng.handle_rpc(
+            r#"{"jsonrpc":"2.0","id":3,"method":"project.open","params":{"handle":{"scheme":"opfs","id":"studio-web-1"}}}"#,
+        ),
+    )
+    .unwrap()
+    .to_owned();
+    assert!(open.contains("\"ok\":true"));
+
+    let play = std::str::from_utf8(
+        eng.handle_rpc(r#"{"jsonrpc":"2.0","id":4,"method":"transport.play","params":{}}"#),
+    )
+    .unwrap()
+    .to_owned();
+    assert!(play.contains("\"playing\":true"));
+
+    let stop = std::str::from_utf8(
+        eng.handle_rpc(r#"{"jsonrpc":"2.0","id":5,"method":"transport.stop","params":{}}"#),
+    )
+    .unwrap()
+    .to_owned();
+    assert!(stop.contains("\"playing\":false"));
+
+    let unknown = std::str::from_utf8(
+        eng.handle_rpc(r#"{"jsonrpc":"2.0","id":6,"method":"unknown.op","params":{}}"#),
+    )
+    .unwrap()
+    .to_owned();
+    assert!(unknown.contains("-32001"));
+
+    let parse_err = std::str::from_utf8(eng.handle_rpc("{bad json")).unwrap().to_owned();
+    assert!(parse_err.contains("-32700"));
+
+    let bad_ver = std::str::from_utf8(
+        eng.handle_rpc(r#"{"jsonrpc":"1.0","id":7,"method":"ping","params":{}}"#),
+    )
+    .unwrap()
+    .to_owned();
+    assert!(bad_ver.contains("-32600"));
+}
+
+#[test]
+fn web_tapestry_opfs_sequential_commits_and_reopen_readback() {
+    let mut eng = WebEngine::new(48_000);
+    eng.set_track_gain(0.65);
+    eng.set_eq_freq(4_200.0);
+    let rev1 = eng.save_snapshot().expect("first OPFS commit succeeds");
+
+    eng.set_track_mute(true);
+    eng.set_delay_mix(0.45);
+    let rev2 = eng.save_snapshot().expect("second OPFS commit succeeds");
+    assert!(rev2 > rev1, "revision must advance monotonically");
+
+    let json = eng.read_snapshot().expect("OPFS readback succeeds");
+    assert!(json.contains("\"muted\":true"));
+    assert!(json.contains("\"eqHz\":4200"));
+
+    assert!(matches!(
+        eng.resolve_plugin("familiar:gain").unwrap(),
+        LoadResolution::InWorkletWasm { .. }
+    ));
+}
+
+#[test]
+fn web_c_abi_exports_end_to_end_roundtrip() {
+    assert_eq!(grimoire_init(48_000), 0);
+    assert_eq!(grimoire_set_track_gain(0.75), 0);
+    assert_eq!(grimoire_set_track_mute(0), 0);
+    assert_eq!(grimoire_set_eq_freq(5_000.0), 0);
+    grimoire_set_delay_mix(0.2);
+    assert_eq!(grimoire_play(220.0), 0);
+
+    assert_eq!(grimoire_render(128), 128);
+    assert!(!grimoire_out_ptr().is_null());
+    assert!(grimoire_peak() > 0.05 && grimoire_peak() <= 0.72);
+
+    assert_eq!(grimoire_test_plugin(0), 1);
+    assert_eq!(grimoire_test_plugin(1), 0);
+    assert!(grimoire_save_snapshot() >= 1);
+
+    let req = br#"{"jsonrpc":"2.0","id":99,"method":"system.ping","params":{}}"#;
+    let ptr = grimoire_alloc(req.len());
+    // SAFETY: `ptr` has capacity `req.len()` from `grimoire_alloc`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(req.as_ptr(), ptr, req.len());
+        let resp_ptr = grimoire_rpc(ptr, req.len());
+        let resp_len = grimoire_rpc_out_len();
+        assert!(!resp_ptr.is_null() && resp_len > 0);
+        let resp = std::str::from_utf8(std::slice::from_raw_parts(resp_ptr, resp_len)).unwrap();
+        assert!(resp.contains("\"pong\""));
+        grimoire_dealloc(ptr, req.len());
+    }
+
+    assert_eq!(grimoire_stop(), 0);
+}
