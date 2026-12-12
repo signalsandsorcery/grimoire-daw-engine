@@ -4,6 +4,7 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
     this.exports = null;
     this.mem = null;
     this.counter = 0;
+    this.pendingMessages = [];
 
     const opts = (options && options.processorOptions) || {};
     const wasmBytes = opts.wasmBytes;
@@ -15,6 +16,10 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
           this.exports = inst.instance.exports;
           this.mem = this.exports.memory;
           this.exports.grimoire_init(rate);
+          for (const queued of this.pendingMessages) {
+            this.handleMessage(queued);
+          }
+          this.pendingMessages = [];
           this.port.postMessage({ type: "ready" });
         })
         .catch((err) => {
@@ -23,8 +28,16 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
     }
 
     this.port.onmessage = (ev) => {
-      if (!this.exports) return;
       const msg = ev.data || {};
+      if (!this.exports) {
+        this.pendingMessages.push(msg);
+        return;
+      }
+      this.handleMessage(msg);
+    };
+  }
+
+  handleMessage(msg) {
       if (msg.type === "play") {
         this.exports.grimoire_play(Number(msg.toneHz) || 220);
       } else if (msg.type === "stop") {
@@ -59,7 +72,6 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
         this.exports.grimoire_dealloc(ptr, enc.length);
         this.port.postMessage({ type: "rpc", response: resp });
       }
-    };
   }
 
   process(inputs, outputs) {
