@@ -76,7 +76,9 @@ dependencies = [
 name = "grimoire-core"
 version = "0.1.0"
 dependencies = [
- "orrery-time",
+ "leyline",
+ "orrery-time 0.4.0 (git+https://github.com/signalsandsorcery/orrery-musical-time.git?rev=bcb4a387671c3c01b27d247794dd94d3bcda75eb)",
+ "procession",
 ]
 
 [[package]]
@@ -104,6 +106,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "leyline"
+version = "0.6.0"
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -124,6 +130,11 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 [[package]]
 name = "orrery-time"
 version = "0.4.0"
+source = "git+https://github.com/shiehn/orrery-musical-time.git?rev=bcb4a387671c3c01b27d247794dd94d3bcda75eb#bcb4a387671c3c01b27d247794dd94d3bcda75eb"
+
+[[package]]
+name = "orrery-time"
+version = "0.4.0"
 source = "git+https://github.com/signalsandsorcery/orrery-musical-time.git?rev=bcb4a387671c3c01b27d247794dd94d3bcda75eb#bcb4a387671c3c01b27d247794dd94d3bcda75eb"
 
 [[package]]
@@ -133,6 +144,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "procession"
+version = "0.1.0"
+dependencies = [
+ "orrery-time 0.4.0 (git+https://github.com/shiehn/orrery-musical-time.git?rev=bcb4a387671c3c01b27d247794dd94d3bcda75eb)",
 ]
 
 [[package]]
