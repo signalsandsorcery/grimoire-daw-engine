@@ -1,0 +1,20 @@
+[package]
+name = "grimoire-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Zero-bundler WASM + AudioWorklet browser entrypoint and local COOP/COEP dev server for Grimoire."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "grimoire-web-serve"
+path = "src/bin/grimoire_web_serve.rs"
+
+[dependencies]
+grimoire-core = { path = "../grimoire-core" }
+grimoire-rpc = { path = "../grimoire-rpc" }

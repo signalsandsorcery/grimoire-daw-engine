@@ -1,0 +1,60 @@
+class GrimoireWorkletProcessor extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    this.exports = null;
+    this.mem = null;
+    this.counter = 0;
+
+    const opts = (options && options.processorOptions) || {};
+    const wasmBytes = opts.wasmBytes;
+    const rate = opts.sampleRate || sampleRate || 48000;
+
+    if (wasmBytes) {
+      WebAssembly.instantiate(wasmBytes, {})
+        .then((inst) => {
+          this.exports = inst.instance.exports;
+          this.mem = this.exports.memory;
+          this.exports.grimoire_init(rate);
+          this.port.postMessage({ type: "ready" });
+        })
+        .catch((err) => {
+          this.port.postMessage({ type: "error", message: String(err) });
+        });
+    }
+
+    this.port.onmessage = (ev) => {
+      if (!this.exports) return;
+      const msg = ev.data || {};
+      if (msg.type === "play") {
+        this.exports.grimoire_play(Number(msg.toneHz) || 220);
+      } else if (msg.type === "stop") {
+        this.exports.grimoire_stop();
+      }
+    };
+  }
+
+  process(_inputs, outputs) {
+    const out = outputs[0];
+    if (!out || out.length === 0) return true;
+    const frames = out[0].length;
+    if (!this.exports || !this.mem) {
+      for (let c = 0; c < out.length; c++) out[c].fill(0);
+      return true;
+    }
+
+    const rendered = this.exports.grimoire_render(frames);
+    const ptr = this.exports.grimoire_out_ptr();
+    const view = new Float32Array(this.mem.buffer, ptr, rendered * 2);
+    for (let i = 0; i < rendered; i++) {
+      out[0][i] = view[i * 2];
+      if (out.length > 1) out[1][i] = view[i * 2 + 1];
+    }
+
+    if ((++this.counter & 7) === 0) {
+      this.port.postMessage({ type: "meter", peak: this.exports.grimoire_peak() });
+    }
+    return true;
+  }
+}
+
+registerProcessor("grimoire-worklet", GrimoireWorkletProcessor);

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Grimoire Web (WASM + AudioWorklet)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #121318; color: #e8eaf0; max-width: 680px; margin: 40px auto; padding: 0 20px; }
+    h1 { font-size: 1.4rem; margin-bottom: 0.25rem; }
+    .sub { color: #9aa0b4; font-size: 0.9rem; margin-bottom: 1.5rem; }
+    .card { background: #1b1d26; border: 1px solid #2b2f3d; border-radius: 10px; padding: 18px; margin-bottom: 16px; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    button { background: #4f6ef7; color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
+    button.stop { background: #d94a56; }
+    input[type=number] { background: #121318; color: #fff; border: 1px solid #353a4a; border-radius: 6px; padding: 7px 10px; width: 90px; }
+    meter { width: 100%; height: 18px; margin-top: 10px; }
+    pre { background: #121318; border: 1px solid #2b2f3d; border-radius: 6px; padding: 10px; font-size: 0.8rem; max-height: 180px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h1>Grimoire Web</h1>
+  <div class="sub">Zero-bundler Rust WASM (<code>grimoire-core</code> + <code>grimoire-rpc</code>) running in <code>AudioWorkletProcessor</code></div>
+
+  <div class="card">
+    <div class="row">
+      <button id="playBtn">Play</button>
+      <button id="stopBtn" class="stop">Stop</button>
+      <label>Tone (Hz): <input id="freqInput" type="number" value="220" min="20" max="4000"></label>
+      <span id="status">Idle</span>
+    </div>
+    <meter id="peakMeter" min="0" max="1" value="0"></meter>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <strong>Telemetry / Worklet Log</strong>
+    </div>
+    <pre id="log">Click Play to start AudioContext + AudioWorklet...</pre>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
