@@ -12,5 +12,7 @@ description = "Host-driven, sans-thread DAW engine core (S-1027): typed commands
 orrery-time = { git = "https://github.com/signalsandsorcery/orrery-musical-time.git", rev = "bcb4a387671c3c01b27d247794dd94d3bcda75eb" }
 
 [dev-dependencies]
+familiar-wasm-abi = { path = "../../../familiar-plugin-sdk/crates/familiar-wasm-abi" }
 leyline = { path = "../../../leyline-audio-graph/crates/leyline" }
 procession = { path = "../../../procession-timeline-engine/crates/procession" }
+summoner-web = { path = "../../../summoner-plugin-host/crates/summoner-web" }

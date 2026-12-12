@@ -63,6 +63,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "familiar-wasm-abi"
+version = "0.1.0"
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -76,9 +80,11 @@ dependencies = [
 name = "grimoire-core"
 version = "0.1.0"
 dependencies = [
+ "familiar-wasm-abi",
  "leyline",
  "orrery-time 0.4.0 (git+https://github.com/signalsandsorcery/orrery-musical-time.git?rev=bcb4a387671c3c01b27d247794dd94d3bcda75eb)",
  "procession",
+ "summoner-web",
 ]
 
 [[package]]
@@ -130,6 +136,11 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 [[package]]
 name = "orrery-time"
 version = "0.4.0"
+source = "git+https://github.com/shiehn/orrery-musical-time.git?rev=bc72bc1bbd4cd2b2f8ce51d4aecc03787f8e0f4d#bc72bc1bbd4cd2b2f8ce51d4aecc03787f8e0f4d"
+
+[[package]]
+name = "orrery-time"
+version = "0.4.0"
 source = "git+https://github.com/shiehn/orrery-musical-time.git?rev=bcb4a387671c3c01b27d247794dd94d3bcda75eb#bcb4a387671c3c01b27d247794dd94d3bcda75eb"
 
 [[package]]
@@ -161,6 +172,11 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "runecraft-contracts"
+version = "0.4.1"
+source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=fb08da6d45be6eaa951b1b4a2133df29145927bd#fb08da6d45be6eaa951b1b4a2133df29145927bd"
 
 [[package]]
 name = "rustix"
@@ -227,6 +243,25 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+]
+
+[[package]]
+name = "summoner-proto"
+version = "0.4.3"
+dependencies = [
+ "orrery-time 0.4.0 (git+https://github.com/shiehn/orrery-musical-time.git?rev=bc72bc1bbd4cd2b2f8ce51d4aecc03787f8e0f4d)",
+ "runecraft-contracts",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "summoner-web"
+version = "0.4.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "summoner-proto",
 ]
 
 [[package]]
