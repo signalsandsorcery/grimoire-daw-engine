@@ -8,6 +8,7 @@ use cantrips::biquad::{Biquad, BiquadConfig, BiquadMode};
 use familiar_wasm_abi::{FAMILIAR_ABI_V1, FamiliarProcessor, GainProcessor, validate_and_process};
 use grimoire_core::CoreError;
 use grimoire_rpc::MethodModule;
+use scriptorium_codec::{decode as decode_wav_aiff, qoa};
 use serde_json::{Value, json};
 use summoner_web::{LoadResolution, Wam2Descriptor, WebPluginHost, WebPluginSource};
 
@@ -36,6 +37,10 @@ pub struct WebTrack {
     pub frozen_cursor: usize,
     /// Phase for live synthesis.
     pub phase: f32,
+    /// Optional decoded audio clip (`Scriptorium` QOA/WAV/AIFF) played by this track.
+    pub clip: Vec<f32>,
+    /// Playback cursor into `clip`.
+    pub clip_cursor: usize,
 }
 
 /// A launchable scene selecting which tracks are active.
@@ -55,6 +60,8 @@ pub struct WebScene {
 pub struct StudioSession {
     /// Sample rate in Hz.
     pub sample_rate: u32,
+    /// Whether transport is playing.
+    pub playing: bool,
     /// Tracks in the session.
     pub tracks: Vec<WebTrack>,
     /// Scenes in the session.
@@ -124,10 +131,13 @@ impl StudioSession {
             frozen_audio: Vec::new(),
             frozen_cursor: 0,
             phase: 0.0,
+            clip: Vec::new(),
+            clip_cursor: 0,
         };
 
         Self {
             sample_rate: sample_rate.max(8_000),
+            playing: false,
             tracks: vec![default_track],
             scenes: Vec::new(),
             web_host,
@@ -158,8 +168,41 @@ impl StudioSession {
             frozen_audio: Vec::new(),
             frozen_cursor: 0,
             phase: 0.0,
+            clip: Vec::new(),
+            clip_cursor: 0,
         });
         Ok(id)
+    }
+
+    /// Decodes QOA/WAV/AIFF audio bytes via `Scriptorium` and attaches them to `track_id`.
+    pub fn load_clip_bytes(&mut self, track_id: u32, bytes: &[u8]) -> Result<usize, CoreError> {
+        let mono = if bytes.len() >= 4 && &bytes[0..4] == b"qoaf" {
+            let decoded = qoa::decode_qoa(bytes).map_err(|e| CoreError::Unsupported {
+                reason: format!("qoa decode failed: {e}"),
+            })?;
+            decoded.channels.into_iter().next().unwrap_or_default()
+        } else {
+            let sound = decode_wav_aiff(bytes, 1).map_err(|e| CoreError::Unsupported {
+                reason: format!("audio decode failed: {e}"),
+            })?;
+            sound.channel(0).to_vec()
+        };
+        if mono.is_empty() {
+            return Err(CoreError::Unsupported {
+                reason: "empty audio clip".into(),
+            });
+        }
+        let len = mono.len();
+        let track = self
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track_id)
+            .ok_or_else(|| CoreError::Unsupported {
+                reason: format!("unknown track {track_id}"),
+            })?;
+        track.clip = mono;
+        track.clip_cursor = 0;
+        Ok(len)
     }
 
     /// Chooses a plugin for `track_id`, resolving desktop fallbacks via `SummonerWeb`.
@@ -298,9 +341,12 @@ impl StudioSession {
         Ok(())
     }
 
-    /// Renders `frames` of summed active/frozen tracks into `out` (mono).
+    /// Renders `frames` of summed active/frozen/clip tracks into `out` (mono).
     pub fn render_tracks(&mut self, out: &mut [f32]) {
         out.fill(0.0);
+        if !self.playing {
+            return;
+        }
         let rate = self.sample_rate as f32;
         let any_solo = self.tracks.iter().any(|t| t.solo);
 
@@ -314,6 +360,13 @@ impl StudioSession {
                 for s in out.iter_mut() {
                     *s += track.frozen_audio[track.frozen_cursor % len];
                     track.frozen_cursor = (track.frozen_cursor + 1) % len;
+                }
+            } else if !track.clip.is_empty() {
+                let len = track.clip.len();
+                let g = track.gain.clamp(0.0, 2.0);
+                for s in out.iter_mut() {
+                    *s += track.clip[track.clip_cursor % len] * g;
+                    track.clip_cursor = (track.clip_cursor + 1) % len;
                 }
             } else {
                 let step = track.tone_hz.clamp(20.0, 4_000.0) / rate;

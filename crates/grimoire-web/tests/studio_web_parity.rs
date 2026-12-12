@@ -269,6 +269,7 @@ fn web_studio_generate_tracks_and_64_track_mix_saturation() {
         }
         assert_eq!(s.tracks.len(), 64);
 
+        s.playing = true;
         let mut mix = [0.0f32; 256];
         s.render_tracks(&mut mix);
         assert!(mix.iter().all(|&x| x.is_finite()));
@@ -357,6 +358,7 @@ fn web_studio_freeze_and_unfreeze_preserves_plugin_and_audio() {
     assert!(frozen.contains("\"frozen\":true"));
     {
         let mut s = eng.studio().borrow_mut();
+        s.playing = true;
         assert!(s.tracks[0].frozen);
         let mut out = [0.0f32; 256];
         s.render_tracks(&mut out);
@@ -405,4 +407,60 @@ fn web_studio_choose_plugin_fallback_and_native_only_refusal() {
     );
     assert!(err.contains("-32001"));
     assert_eq!(eng.studio().borrow().tracks[0].plugin_id, "surge-xt-wasm");
+}
+
+#[test]
+fn web_studio_scene_launch_and_frozen_track_drive_live_leyline_render() {
+    let mut eng = WebEngine::new(48_000);
+    {
+        let mut s = eng.studio().borrow_mut();
+        let t2 = s.generate_track("Lead", 440.0, "familiar:gain").unwrap();
+        let sc1 = s.create_scene("Verse", vec![1]);
+        let sc2 = s.create_scene("Chorus", vec![t2]);
+        s.launch_scene(sc1).unwrap();
+        assert!(!s.tracks[0].muted && s.tracks[1].muted);
+        s.launch_scene(sc2).unwrap();
+        assert!(s.tracks[0].muted && !s.tracks[1].muted);
+        s.freeze_track(t2, 1_024).unwrap();
+    }
+
+    assert!(eng.play(220.0));
+    for _ in 0..8 {
+        assert_eq!(eng.render(128), 128);
+    }
+    assert!(
+        eng.last_peak() > 0.05 && eng.last_peak() <= 0.72,
+        "launched scene + frozen track must render through Leyline/Cantrips/Familiar"
+    );
+}
+
+#[test]
+fn web_studio_scriptorium_qoa_clip_playback_zero_alloc_in_leyline() {
+    let rate = 48_000u32;
+    let samples: Vec<f32> = (0..2_048)
+        .map(|i| 0.4 * (i as f32 * 330.0 / rate as f32 * std::f32::consts::TAU).sin())
+        .collect();
+    let qoa_bytes = scriptorium_codec::qoa::encode_qoa(&[&samples, &samples], rate).unwrap();
+
+    let mut eng = WebEngine::new(rate);
+    let loaded_frames = eng.studio().borrow_mut().load_clip_bytes(1, &qoa_bytes).unwrap();
+    assert_eq!(loaded_frames, 2_048);
+
+    assert!(eng.play(220.0));
+    assert_eq!(eng.render(128), 128);
+
+    AUDIO_ALLOCS.store(0, Ordering::Relaxed);
+    AUDIO_REALLOCS.store(0, Ordering::Relaxed);
+    AUDIO_FREES.store(0, Ordering::Relaxed);
+
+    IN_AUDIO.with(|f| f.set(true));
+    for _ in 0..16 {
+        assert_eq!(eng.render(128), 128);
+    }
+    IN_AUDIO.with(|f| f.set(false));
+
+    assert_eq!(AUDIO_ALLOCS.load(Ordering::Relaxed), 0);
+    assert_eq!(AUDIO_REALLOCS.load(Ordering::Relaxed), 0);
+    assert_eq!(AUDIO_FREES.load(Ordering::Relaxed), 0);
+    assert!(eng.last_peak() > 0.05 && eng.last_peak() <= 0.72);
 }

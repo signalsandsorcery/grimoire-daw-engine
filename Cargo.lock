@@ -122,6 +122,7 @@ dependencies = [
  "grimoire-rpc",
  "grimoire-tapestry-bridge",
  "leyline",
+ "scriptorium-codec",
  "serde_json",
  "summoner-web",
  "tapestry-opfs",
@@ -219,6 +220,10 @@ dependencies = [
  "linux-raw-sys",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "scriptorium-codec"
+version = "0.3.0"
 
 [[package]]
 name = "serde"

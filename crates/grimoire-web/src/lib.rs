@@ -38,7 +38,6 @@ const DELAY_MAX_SAMPLES: usize = 4_800;
 /// Lock-free Studio parameters shared between control/RPC and the `Leyline` audio graph.
 #[derive(Debug)]
 pub struct StudioParams {
-    playing: AtomicBool,
     tone_hz_bits: AtomicU32,
     track_gain_bits: AtomicU32,
     track_muted: AtomicBool,
@@ -49,7 +48,6 @@ pub struct StudioParams {
 impl Default for StudioParams {
     fn default() -> Self {
         Self {
-            playing: AtomicBool::new(false),
             tone_hz_bits: AtomicU32::new(220.0f32.to_bits()),
             track_gain_bits: AtomicU32::new(0.8f32.to_bits()),
             track_muted: AtomicBool::new(false),
@@ -60,10 +58,6 @@ impl Default for StudioParams {
 }
 
 impl StudioParams {
-    fn playing(&self) -> bool {
-        self.playing.load(Ordering::Relaxed)
-    }
-
     fn tone_hz(&self) -> f32 {
         f32::from_bits(self.tone_hz_bits.load(Ordering::Relaxed))
     }
@@ -87,7 +81,6 @@ impl StudioParams {
 
 #[derive(Clone, PartialEq)]
 enum StudioNodeKind {
-    SynthSource,
     BiquadEq,
     FamiliarGain,
     DelaySend,
@@ -101,9 +94,6 @@ struct StudioNode {
 }
 
 enum StudioState {
-    SynthSource {
-        phase: f32,
-    },
     BiquadEq {
         eq: Biquad,
         last_freq: f64,
@@ -128,7 +118,6 @@ impl Node for StudioNode {
 
     fn ports(&self) -> Ports<'_> {
         match self.kind {
-            StudioNodeKind::SynthSource => Ports::new(&[], &[1]),
             StudioNodeKind::BiquadEq
             | StudioNodeKind::FamiliarGain
             | StudioNodeKind::DelaySend
@@ -142,7 +131,6 @@ impl Node for StudioNode {
 
     fn make_state(&self, env: &Env) -> StudioState {
         match self.kind {
-            StudioNodeKind::SynthSource => StudioState::SynthSource { phase: 0.0 },
             StudioNodeKind::BiquadEq => {
                 let freq_hz = self.params.eq_freq().clamp(40.0, 18_000.0);
                 StudioState::BiquadEq {
@@ -189,24 +177,7 @@ impl Node for StudioNode {
 
     fn process(&self, state: &mut StudioState, cx: &mut Process<'_, ()>) {
         let frames = cx.frames();
-        let rate = cx.env().sample_rate as f32;
         match state {
-            StudioState::SynthSource { phase } => {
-                let playing = self.params.playing();
-                let hz = self.params.tone_hz().clamp(20.0, 4_000.0);
-                let step = hz / rate.max(8_000.0);
-                let mut outputs = cx.outputs();
-                let mut port = outputs.port(0);
-                let out = port.channel(0);
-                if !playing {
-                    out[..frames].fill(0.0);
-                    return;
-                }
-                for s in &mut out[..frames] {
-                    *s = 0.35 * (*phase * core::f32::consts::TAU).sin();
-                    *phase = (*phase + step).fract();
-                }
-            }
             StudioState::BiquadEq { eq, last_freq } => {
                 let freq = self.params.eq_freq().clamp(40.0, 18_000.0);
                 if (freq - *last_freq).abs() > 0.5 {
@@ -290,6 +261,7 @@ pub struct WebEngine {
     params: Arc<StudioParams>,
     web_host: WebPluginHost,
     store: Store<OpfsSlabIo>,
+    dry_in: Vec<f32>,
     out_buf: Vec<f32>,
     rpc_out: Vec<u8>,
     frame_cursor: u64,
@@ -331,17 +303,9 @@ impl WebEngine {
             leyline::new::<StudioNode>(lcfg).expect("valid Studio leyline config");
 
         let quiet = ConnectOptions::new().with_fade(false);
-        let (n_src, n_eq, n_gain, n_delay, n_lim) =
-            (NodeId(1), NodeId(2), NodeId(3), NodeId(4), NodeId(5));
+        let (n_eq, n_gain, n_delay, n_lim) = (NodeId(2), NodeId(3), NodeId(4), NodeId(5));
         let mut desc = Description::new();
         desc.add(
-            n_src,
-            StudioNode {
-                kind: StudioNodeKind::SynthSource,
-                params: Arc::clone(&params),
-            },
-        )
-        .add(
             n_eq,
             StudioNode {
                 kind: StudioNodeKind::BiquadEq,
@@ -369,7 +333,7 @@ impl WebEngine {
                 params: Arc::clone(&params),
             },
         )
-        .connect_with(n_src.port(0), n_eq.port(0), quiet)
+        .connect_input_with(0, n_eq.port(0), quiet)
         .connect_with(n_eq.port(0), n_gain.port(0), quiet)
         .connect_with(n_gain.port(0), n_delay.port(0), quiet)
         .connect_with(n_delay.port(0), n_lim.port(0), quiet)
@@ -405,6 +369,7 @@ impl WebEngine {
             params,
             web_host,
             store,
+            dry_in: vec![0.0; MAX_RENDER_FRAMES],
             out_buf: vec![0.0; MAX_RENDER_FRAMES * 2],
             rpc_out: Vec::new(),
             frame_cursor: 0,
@@ -414,8 +379,19 @@ impl WebEngine {
 
     /// Starts deterministic playback at `tone_hz`.
     pub fn play(&mut self, tone_hz: f32) -> bool {
-        self.params.tone_hz_bits.store(tone_hz.to_bits(), Ordering::Relaxed);
-        self.params.playing.store(true, Ordering::Relaxed);
+        let clamped_hz = if tone_hz.is_finite() {
+            tone_hz.clamp(20.0, 4_000.0)
+        } else {
+            220.0
+        };
+        self.params.tone_hz_bits.store(clamped_hz.to_bits(), Ordering::Relaxed);
+        {
+            let mut st = self.studio.borrow_mut();
+            st.playing = true;
+            if let Some(t1) = st.tracks.first_mut() {
+                t1.tone_hz = clamped_hz;
+            }
+        }
         let budget = WorkBudget {
             max_units: 16,
             has_background_executor: false,
@@ -434,7 +410,7 @@ impl WebEngine {
 
     /// Stops playback.
     pub fn stop(&mut self) -> bool {
-        self.params.playing.store(false, Ordering::Relaxed);
+        self.studio.borrow_mut().playing = false;
         let budget = WorkBudget {
             max_units: 16,
             has_background_executor: false,
@@ -520,12 +496,14 @@ impl WebEngine {
         String::from_utf8(bytes).map_err(|e| e.to_string())
     }
 
-    /// Renders `frames` interleaved stereo samples through the `Leyline` graph and returns count.
+    /// Renders `frames` interleaved stereo samples through `StudioSession` + `Leyline` graph and returns count.
     pub fn render(&mut self, frames: usize) -> usize {
         let n = frames.min(MAX_RENDER_FRAMES);
+        self.studio.borrow_mut().render_tracks(&mut self.dry_in[..n]);
         let (mono, sil) = self.out_buf.split_at_mut(MAX_RENDER_FRAMES);
         let mut outs = [&mut mono[..n], &mut sil[..n]];
-        self.graph_audio.process(Io::new(n, &[], &mut outs));
+        self.graph_audio
+            .process(Io::new(n, &[&self.dry_in[..n]], &mut outs));
 
         let mut peak = 0.0f32;
         for i in (0..n).rev() {
