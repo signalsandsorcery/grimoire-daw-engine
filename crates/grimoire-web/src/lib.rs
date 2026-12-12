@@ -1,21 +1,289 @@
-//! `grimoire-web`: zero-bundler WASM + `AudioWorklet` entrypoint for `Grimoire`.
+//! `grimoire-web`: zero-bundler Studio-on-Web WASM + `AudioWorklet` vertical slice.
 //!
-//! Exposes a C-ABI WASM interface (`grimoire_init`, `grimoire_play`, `grimoire_stop`,
-//! `grimoire_render`, `grimoire_rpc`, etc.) so any browser can load `grimoire_web.wasm`
-//! directly with no `wasm-bindgen`, `node`, or bundler required.
+//! Wires `GrimoireCore` + `RpcAdapter`, `Leyline` audio graph, `Cantrips` (`Biquad`,
+//! `StereoDelay`, `Limiter`), `Familiar` (`FAMILIAR_ABI_V1` `GainProcessor`),
+//! `SummonerWeb` plugin resolution, and `Tapestry` OPFS split-transaction persistence.
 #![deny(missing_docs)]
 #![deny(clippy::print_stderr, clippy::print_stdout)]
 
 use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use grimoire_core::{CoreCommand, GrimoireCore, NullPluginHost, ProjectId, WorkBudget};
+use cantrips::biquad::{Biquad, BiquadConfig, BiquadMode};
+use cantrips::delay::{DelayConfig, StereoDelay};
+use cantrips::limiter::{Limiter, LimiterConfig};
+use familiar_wasm_abi::{
+    FAMILIAR_ABI_V1, FamiliarProcessor, GainProcessor, validate_and_process,
+};
+use grimoire_core::{CoreCommand, GrimoireCore, NullPluginHost, ProjectId, TxStatus, WorkBudget};
 use grimoire_rpc::RpcAdapter;
+use grimoire_tapestry_bridge::TapestryCommitAdapter;
+use leyline::{
+    Audio, Config as LeylineConfig, ConnectOptions, Control, Description, Env, Io, Node, NodeId,
+    Ports, Process, When,
+};
+use summoner_web::{LoadResolution, WebPluginHost, WebPluginSource};
+use tapestry_opfs::{OpfsSlabIo, OpfsSlabPool};
+use tapestry_store::{AppInfo, FilePath, OpenOptions, Store};
 
 const MAX_RENDER_FRAMES: usize = 4_096;
+const DELAY_MAX_SAMPLES: usize = 4_800;
 
-/// Stateful Web WASM engine wrapping [`RpcAdapter`] and a pre-allocated render buffer.
+/// Lock-free Studio parameters shared between control/RPC and the `Leyline` audio graph.
+#[derive(Debug)]
+pub struct StudioParams {
+    playing: AtomicBool,
+    tone_hz_bits: AtomicU32,
+    track_gain_bits: AtomicU32,
+    track_muted: AtomicBool,
+    eq_freq_bits: AtomicU32,
+    delay_mix_bits: AtomicU32,
+}
+
+impl Default for StudioParams {
+    fn default() -> Self {
+        Self {
+            playing: AtomicBool::new(false),
+            tone_hz_bits: AtomicU32::new(220.0f32.to_bits()),
+            track_gain_bits: AtomicU32::new(0.8f32.to_bits()),
+            track_muted: AtomicBool::new(false),
+            eq_freq_bits: AtomicU32::new(6_000.0f32.to_bits()),
+            delay_mix_bits: AtomicU32::new(0.25f32.to_bits()),
+        }
+    }
+}
+
+impl StudioParams {
+    fn playing(&self) -> bool {
+        self.playing.load(Ordering::Relaxed)
+    }
+
+    fn tone_hz(&self) -> f32 {
+        f32::from_bits(self.tone_hz_bits.load(Ordering::Relaxed))
+    }
+
+    fn effective_gain(&self) -> f64 {
+        if self.track_muted.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            f64::from(f32::from_bits(self.track_gain_bits.load(Ordering::Relaxed)))
+        }
+    }
+
+    fn eq_freq(&self) -> f64 {
+        f64::from(f32::from_bits(self.eq_freq_bits.load(Ordering::Relaxed)))
+    }
+
+    fn delay_mix(&self) -> f32 {
+        f32::from_bits(self.delay_mix_bits.load(Ordering::Relaxed))
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum StudioNodeKind {
+    SynthSource,
+    BiquadEq,
+    FamiliarGain,
+    DelaySend,
+    SafetyLimiter,
+}
+
+#[derive(Clone)]
+struct StudioNode {
+    kind: StudioNodeKind,
+    params: Arc<StudioParams>,
+}
+
+enum StudioState {
+    SynthSource {
+        phase: f32,
+    },
+    BiquadEq {
+        eq: Biquad,
+        last_freq: f64,
+    },
+    FamiliarGain {
+        proc: GainProcessor,
+        scratch_in_r: Vec<f32>,
+        scratch_out_r: Vec<f32>,
+    },
+    DelaySend {
+        delay: StereoDelay,
+        last_mix: f32,
+    },
+    SafetyLimiter {
+        limiter: Option<Limiter>,
+    },
+}
+
+impl Node for StudioNode {
+    type State = StudioState;
+    type Event = ();
+
+    fn ports(&self) -> Ports<'_> {
+        match self.kind {
+            StudioNodeKind::SynthSource => Ports::new(&[], &[1]),
+            StudioNodeKind::BiquadEq
+            | StudioNodeKind::FamiliarGain
+            | StudioNodeKind::DelaySend
+            | StudioNodeKind::SafetyLimiter => Ports::new(&[1], &[1]),
+        }
+    }
+
+    fn compatible_with(&self, older: &Self) -> bool {
+        self.kind == older.kind
+    }
+
+    fn make_state(&self, env: &Env) -> StudioState {
+        match self.kind {
+            StudioNodeKind::SynthSource => StudioState::SynthSource { phase: 0.0 },
+            StudioNodeKind::BiquadEq => {
+                let freq_hz = self.params.eq_freq().clamp(40.0, 18_000.0);
+                StudioState::BiquadEq {
+                    eq: Biquad::new(
+                        f64::from(env.sample_rate),
+                        BiquadConfig {
+                            mode: BiquadMode::LowPass,
+                            freq_hz,
+                            q: core::f64::consts::FRAC_1_SQRT_2,
+                        },
+                    ),
+                    last_freq: freq_hz,
+                }
+            }
+            StudioNodeKind::FamiliarGain => {
+                let mut proc = GainProcessor::default();
+                proc.prepare(env.sample_rate, env.max_block as usize);
+                StudioState::FamiliarGain {
+                    proc,
+                    scratch_in_r: vec![0.0; env.max_block as usize],
+                    scratch_out_r: vec![0.0; env.max_block as usize],
+                }
+            }
+            StudioNodeKind::DelaySend => {
+                let mix = self.params.delay_mix().clamp(0.0, 1.0);
+                StudioState::DelaySend {
+                    delay: StereoDelay::new(
+                        DELAY_MAX_SAMPLES,
+                        DelayConfig {
+                            delay_samples: DELAY_MAX_SAMPLES.min(2_400),
+                            feedback: 0.3,
+                            damping: 0.25,
+                            mix,
+                        },
+                    ),
+                    last_mix: mix,
+                }
+            }
+            StudioNodeKind::SafetyLimiter => StudioState::SafetyLimiter {
+                limiter: Limiter::new(env.sample_rate, 1, LimiterConfig::SAFETY).ok(),
+            },
+        }
+    }
+
+    fn process(&self, state: &mut StudioState, cx: &mut Process<'_, ()>) {
+        let frames = cx.frames();
+        let rate = cx.env().sample_rate as f32;
+        match state {
+            StudioState::SynthSource { phase } => {
+                let playing = self.params.playing();
+                let hz = self.params.tone_hz().clamp(20.0, 4_000.0);
+                let step = hz / rate.max(8_000.0);
+                let mut outputs = cx.outputs();
+                let mut port = outputs.port(0);
+                let out = port.channel(0);
+                if !playing {
+                    out[..frames].fill(0.0);
+                    return;
+                }
+                for s in &mut out[..frames] {
+                    *s = 0.35 * (*phase * core::f32::consts::TAU).sin();
+                    *phase = (*phase + step).fract();
+                }
+            }
+            StudioState::BiquadEq { eq, last_freq } => {
+                let freq = self.params.eq_freq().clamp(40.0, 18_000.0);
+                if (freq - *last_freq).abs() > 0.5 {
+                    eq.set_config(
+                        f64::from(cx.env().sample_rate),
+                        BiquadConfig {
+                            mode: BiquadMode::LowPass,
+                            freq_hz: freq,
+                            q: core::f64::consts::FRAC_1_SQRT_2,
+                        },
+                    );
+                    *last_freq = freq;
+                }
+                let (inputs, mut outputs) = cx.split();
+                let in_ch = inputs.port(0).channel(0);
+                let mut out_port = outputs.port(0);
+                let out_ch = out_port.channel(0);
+                out_ch[..frames].copy_from_slice(&in_ch[..frames]);
+                eq.process_block(&mut out_ch[..frames]);
+            }
+            StudioState::FamiliarGain {
+                proc,
+                scratch_in_r,
+                scratch_out_r,
+            } => {
+                proc.set_param(0, self.params.effective_gain().clamp(0.0, 2.0) as f32);
+                let (inputs, mut outputs) = cx.split();
+                let in_ch = inputs.port(0).channel(0);
+                let mut out_port = outputs.port(0);
+                let out_ch = out_port.channel(0);
+                scratch_in_r[..frames].copy_from_slice(&in_ch[..frames]);
+                let _ = validate_and_process(
+                    proc,
+                    FAMILIAR_ABI_V1,
+                    &[&in_ch[..frames], &scratch_in_r[..frames]],
+                    &mut [&mut out_ch[..frames], &mut scratch_out_r[..frames]],
+                    frames,
+                );
+            }
+            StudioState::DelaySend { delay, last_mix } => {
+                let mix = self.params.delay_mix().clamp(0.0, 1.0);
+                if (mix - *last_mix).abs() > 0.001 {
+                    delay.set_config(DelayConfig {
+                        delay_samples: DELAY_MAX_SAMPLES.min(2_400),
+                        feedback: 0.3,
+                        damping: 0.25,
+                        mix,
+                    });
+                    *last_mix = mix;
+                }
+                let (inputs, mut outputs) = cx.split();
+                let in_ch = inputs.port(0).channel(0);
+                let mut out_port = outputs.port(0);
+                let out_ch = out_port.channel(0);
+                for i in 0..frames {
+                    let (ol, _) = delay.process_sample(in_ch[i], in_ch[i]);
+                    out_ch[i] = ol;
+                }
+            }
+            StudioState::SafetyLimiter { limiter } => {
+                let (inputs, mut outputs) = cx.split();
+                let in_ch = inputs.port(0).channel(0);
+                let mut out_port = outputs.port(0);
+                let out_ch = out_port.channel(0);
+                out_ch[..frames].copy_from_slice(&in_ch[..frames]);
+                if let Some(lim) = limiter {
+                    let _ = lim.process(&mut [&mut out_ch[..frames]]);
+                }
+            }
+        }
+    }
+}
+
+/// Stateful Studio-on-Web WASM engine wrapping `GrimoireCore`, `RpcAdapter`, `Leyline`,
+/// `Cantrips`, `Familiar`, `SummonerWeb`, and `Tapestry` OPFS persistence.
 pub struct WebEngine {
     rpc: RpcAdapter<NullPluginHost>,
+    _graph_control: Control<StudioNode>,
+    graph_audio: Audio<StudioNode>,
+    params: Arc<StudioParams>,
+    web_host: WebPluginHost,
+    store: Store<OpfsSlabIo>,
     out_buf: Vec<f32>,
     rpc_out: Vec<u8>,
     frame_cursor: u64,
@@ -23,9 +291,18 @@ pub struct WebEngine {
 }
 
 impl WebEngine {
-    /// Creates a new [`WebEngine`] at `sample_rate` and opens a default project.
+    /// Creates a new Studio-on-Web [`WebEngine`] at `sample_rate`.
     pub fn new(sample_rate: u32) -> Self {
-        let mut core = GrimoireCore::new(NullPluginHost, sample_rate);
+        let rate = sample_rate.max(8_000);
+        let pool = OpfsSlabPool::new();
+        let store = Store::create(
+            pool.io(),
+            OpenOptions::read_write(AppInfo::new("grimoire-web", "0.1.0")),
+        )
+        .expect("in-memory OPFS slab store creates cleanly");
+        let initial_rev = store.manifest().generation();
+
+        let mut core = GrimoireCore::new(NullPluginHost, rate);
         let budget = WorkBudget {
             max_units: 16,
             has_background_executor: false,
@@ -33,12 +310,90 @@ impl WebEngine {
         let _ = core.submit(
             CoreCommand::OpenProject {
                 project: ProjectId(1),
-                initial_revision: 1,
+                initial_revision: initial_rev,
             },
             budget,
         );
+
+        let params = Arc::new(StudioParams::default());
+        let mut lcfg = LeylineConfig::new(rate, MAX_RENDER_FRAMES as u32);
+        lcfg.max_nodes = 16;
+        lcfg.max_connections = 16;
+        lcfg.max_fading_nodes = 16;
+        lcfg.max_fading_connections = 16;
+        let (mut graph_control, graph_audio) =
+            leyline::new::<StudioNode>(lcfg).expect("valid Studio leyline config");
+
+        let quiet = ConnectOptions::new().with_fade(false);
+        let (n_src, n_eq, n_gain, n_delay, n_lim) =
+            (NodeId(1), NodeId(2), NodeId(3), NodeId(4), NodeId(5));
+        let mut desc = Description::new();
+        desc.add(
+            n_src,
+            StudioNode {
+                kind: StudioNodeKind::SynthSource,
+                params: Arc::clone(&params),
+            },
+        )
+        .add(
+            n_eq,
+            StudioNode {
+                kind: StudioNodeKind::BiquadEq,
+                params: Arc::clone(&params),
+            },
+        )
+        .add(
+            n_gain,
+            StudioNode {
+                kind: StudioNodeKind::FamiliarGain,
+                params: Arc::clone(&params),
+            },
+        )
+        .add(
+            n_delay,
+            StudioNode {
+                kind: StudioNodeKind::DelaySend,
+                params: Arc::clone(&params),
+            },
+        )
+        .add(
+            n_lim,
+            StudioNode {
+                kind: StudioNodeKind::SafetyLimiter,
+                params: Arc::clone(&params),
+            },
+        )
+        .connect_with(n_src.port(0), n_eq.port(0), quiet)
+        .connect_with(n_eq.port(0), n_gain.port(0), quiet)
+        .connect_with(n_gain.port(0), n_delay.port(0), quiet)
+        .connect_with(n_delay.port(0), n_lim.port(0), quiet)
+        .connect_output_with(n_lim.port(0), 0, quiet);
+        graph_control
+            .publish(desc, When::Asap)
+            .expect("Studio leyline graph compiles");
+
+        let mut web_host = WebPluginHost::default();
+        web_host.register(
+            "familiar:gain",
+            WebPluginSource::FamiliarWasm {
+                module_uri: "/wasm/gain.wasm".into(),
+            },
+        );
+        web_host.register(
+            "vst3:native-only",
+            WebPluginSource::CompanionNative {
+                native_id: "vst3:native-only".into(),
+                fallback_id: None,
+            },
+        );
+
         Self {
             rpc: RpcAdapter::new(core),
+            _graph_control: graph_control,
+            graph_audio,
+            params,
+            web_host,
+            store,
             out_buf: vec![0.0; MAX_RENDER_FRAMES * 2],
             rpc_out: Vec::new(),
             frame_cursor: 0,
@@ -46,8 +401,10 @@ impl WebEngine {
         }
     }
 
-    /// Starts deterministic tone playback at the current frame cursor.
+    /// Starts deterministic playback at `tone_hz`.
     pub fn play(&mut self, tone_hz: f32) -> bool {
+        self.params.tone_hz_bits.store(tone_hz.to_bits(), Ordering::Relaxed);
+        self.params.playing.store(true, Ordering::Relaxed);
         let budget = WorkBudget {
             max_units: 16,
             has_background_executor: false,
@@ -64,8 +421,9 @@ impl WebEngine {
             .is_ok()
     }
 
-    /// Stops playback at the current frame cursor.
+    /// Stops playback.
     pub fn stop(&mut self) -> bool {
+        self.params.playing.store(false, Ordering::Relaxed);
         let budget = WorkBudget {
             max_units: 16,
             has_background_executor: false,
@@ -81,11 +439,83 @@ impl WebEngine {
             .is_ok()
     }
 
-    /// Renders `frames` interleaved stereo samples into `out_buf` and returns frame count rendered.
+    /// Sets Track 1 gain (`0.0..=2.0`).
+    pub fn set_track_gain(&self, gain: f32) {
+        self.params
+            .track_gain_bits
+            .store(gain.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Sets Track 1 mute state.
+    pub fn set_track_mute(&self, muted: bool) {
+        self.params.track_muted.store(muted, Ordering::Relaxed);
+    }
+
+    /// Sets `Cantrips` `Biquad` low-pass cutoff frequency in Hz (`40.0..=18000.0`).
+    pub fn set_eq_freq(&self, freq_hz: f32) {
+        self.params
+            .eq_freq_bits
+            .store(freq_hz.clamp(40.0, 18_000.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Sets `Cantrips` `StereoDelay` wet/dry mix (`0.0..=1.0`).
+    pub fn set_delay_mix(&self, mix: f32) {
+        self.params
+            .delay_mix_bits
+            .store(mix.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Resolves a plugin ID via `SummonerWeb`.
+    pub fn resolve_plugin(&self, id: &str) -> Result<LoadResolution, String> {
+        self.web_host.resolve_load(id).map_err(|e| e.to_string())
+    }
+
+    /// Commits the current Studio session parameters to `Tapestry` OPFS storage via split-tx ack.
+    pub fn save_snapshot(&mut self) -> Result<u64, String> {
+        let expected = self.rpc.core_mut().project_revision();
+        let payload = format!(
+            "{{\"gain\":{},\"muted\":{},\"eqHz\":{},\"delayMix\":{},\"toneHz\":{}}}",
+            f32::from_bits(self.params.track_gain_bits.load(Ordering::Relaxed)),
+            self.params.track_muted.load(Ordering::Relaxed),
+            self.params.eq_freq(),
+            self.params.delay_mix(),
+            self.params.tone_hz(),
+        )
+        .into_bytes();
+
+        let path = FilePath::new("session.json").map_err(|e| format!("{e:?}"))?;
+        let status = TapestryCommitAdapter::commit_file(
+            self.rpc.core_mut(),
+            &mut self.store,
+            expected,
+            path,
+            payload,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+
+        match status {
+            TxStatus::Committed { revision, .. } => Ok(revision),
+            other => Err(format!("unexpected tx status: {other:?}")),
+        }
+    }
+
+    /// Reads the saved `session.json` snapshot back from `Tapestry` OPFS storage.
+    pub fn read_snapshot(&self) -> Result<String, String> {
+        let path = FilePath::new("session.json").map_err(|e| format!("{e:?}"))?;
+        let bytes = self
+            .store
+            .read_file(&path)
+            .map_err(|e| format!("{e:?}"))?;
+        String::from_utf8(bytes).map_err(|e| e.to_string())
+    }
+
+    /// Renders `frames` interleaved stereo samples through the `Leyline` graph and returns count.
     pub fn render(&mut self, frames: usize) -> usize {
         let n = frames.min(MAX_RENDER_FRAMES);
-        // Render mono into first half of out_buf, then duplicate to interleaved stereo in-place.
-        self.rpc.core_mut().render_block(&mut self.out_buf[..n]);
+        let (mono, sil) = self.out_buf.split_at_mut(MAX_RENDER_FRAMES);
+        let mut outs = [&mut mono[..n], &mut sil[..n]];
+        self.graph_audio.process(Io::new(n, &[], &mut outs));
+
         let mut peak = 0.0f32;
         for i in (0..n).rev() {
             let s = self.out_buf[i];
@@ -139,7 +569,7 @@ pub extern "C" fn grimoire_init(sample_rate: u32) -> i32 {
     0
 }
 
-/// Starts playback at `tone_hz` on the next rendered sample.
+/// Starts playback at `tone_hz`.
 #[unsafe(no_mangle)]
 pub extern "C" fn grimoire_play(tone_hz: f32) -> i32 {
     match with_engine(|e| e.play(tone_hz)) {
@@ -148,11 +578,68 @@ pub extern "C" fn grimoire_play(tone_hz: f32) -> i32 {
     }
 }
 
-/// Stops playback on the next rendered sample.
+/// Stops playback.
 #[unsafe(no_mangle)]
 pub extern "C" fn grimoire_stop() -> i32 {
     match with_engine(|e| e.stop()) {
         Some(true) => 0,
+        _ => -1,
+    }
+}
+
+/// Sets Track 1 gain (`0.0..=2.0`).
+#[unsafe(no_mangle)]
+pub extern "C" fn grimoire_set_track_gain(gain: f32) -> i32 {
+    match with_engine(|e| e.set_track_gain(gain)) {
+        Some(()) => 0,
+        None => -1,
+    }
+}
+
+/// Sets Track 1 mute (`0` = unmuted, non-zero = muted).
+#[unsafe(no_mangle)]
+pub extern "C" fn grimoire_set_track_mute(muted: i32) -> i32 {
+    match with_engine(|e| e.set_track_mute(muted != 0)) {
+        Some(()) => 0,
+        None => -1,
+    }
+}
+
+/// Sets `Cantrips` `Biquad` EQ cutoff in Hz.
+#[unsafe(no_mangle)]
+pub extern "C" fn grimoire_set_eq_freq(freq_hz: f32) -> i32 {
+    match with_engine(|e| e.set_eq_freq(freq_hz)) {
+        Some(()) => 0,
+        None => -1,
+    }
+}
+
+/// Sets `Cantrips` `StereoDelay` wet/dry mix (`0.0..=1.0`).
+#[unsafe(no_mangle)]
+pub extern "C" fn grimoire_set_delay_mix(mix: f32) {
+    let _ = with_engine(|e| e.set_delay_mix(mix));
+}
+
+/// Commits a `Tapestry` OPFS session snapshot and returns the committed revision (or `-1`).
+#[unsafe(no_mangle)]
+pub extern "C" fn grimoire_save_snapshot() -> i64 {
+    match with_engine(|e| e.save_snapshot()) {
+        Some(Ok(rev)) => rev as i64,
+        _ => -1,
+    }
+}
+
+/// Tests `SummonerWeb` plugin resolution (`0` = `familiar:gain`, `1` = `vst3:native-only`).
+/// Returns `1` if runnable in AudioWorklet, `0` if unavailable, `-1` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn grimoire_test_plugin(kind: u32) -> i32 {
+    let id = match kind {
+        0 => "familiar:gain",
+        _ => "vst3:native-only",
+    };
+    match with_engine(|e| e.resolve_plugin(id)) {
+        Some(Ok(LoadResolution::InWorkletWasm { .. })) => 1,
+        Some(Ok(LoadResolution::Unavailable { .. })) => 0,
         _ => -1,
     }
 }
@@ -226,20 +713,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn web_engine_play_render_stop_and_rpc_roundtrip() {
+    fn studio_on_web_leyline_cantrips_familiar_summoner_and_tapestry_roundtrip() {
         let mut eng = WebEngine::new(48_000);
+
+        // 1. Play through Leyline -> Cantrips Biquad -> Familiar GainProcessor -> StereoDelay -> Limiter
         assert!(eng.play(220.0));
-        let n = eng.render(128);
-        assert_eq!(n, 128);
-        assert!(eng.last_peak() > 0.05);
+        eng.set_track_gain(0.9);
+        eng.set_eq_freq(3_000.0);
+        eng.set_delay_mix(0.2);
+
+        for _ in 0..4 {
+            assert_eq!(eng.render(128), 128);
+        }
+        assert!(eng.last_peak() > 0.05 && eng.last_peak() <= 0.72);
         let out = eng.output_interleaved(128);
         assert_eq!(out.len(), 256);
         assert_eq!(out[2], out[3]);
 
-        assert!(eng.stop());
-        eng.render(128);
-        assert_eq!(eng.last_peak(), 0.0);
+        // 2. Mute Track 1 -> Familiar GainProcessor zeroes dry signal; drain delay tail -> silence
+        eng.set_track_mute(true);
+        for _ in 0..64 {
+            eng.render(128);
+        }
+        assert!(eng.last_peak() < 1e-4, "muted track should decay to silence");
 
+        // 3. SummonerWeb plugin resolution
+        assert!(matches!(
+            eng.resolve_plugin("familiar:gain").unwrap(),
+            LoadResolution::InWorkletWasm { .. }
+        ));
+        assert!(matches!(
+            eng.resolve_plugin("vst3:native-only").unwrap(),
+            LoadResolution::Unavailable { .. }
+        ));
+
+        // 4. Tapestry OPFS split-transaction save & readback
+        let rev = eng.save_snapshot().expect("OPFS snapshot commit succeeds");
+        assert!(rev >= 1);
+        let json = eng.read_snapshot().expect("OPFS snapshot readback succeeds");
+        assert!(json.contains("\"eqHz\":3000"));
+        assert!(json.contains("\"muted\":true"));
+
+        // 5. JSON-RPC dispatch
         let resp = std::str::from_utf8(
             eng.handle_rpc(r#"{"jsonrpc":"2.0","id":1,"method":"session.info","params":{}}"#),
         )

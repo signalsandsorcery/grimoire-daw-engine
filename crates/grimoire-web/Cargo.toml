@@ -16,5 +16,12 @@ name = "grimoire-web-serve"
 path = "src/bin/grimoire_web_serve.rs"
 
 [dependencies]
+cantrips = { path = "../../../cantrips-audio-dsp/crates/cantrips" }
+familiar-wasm-abi = { path = "../../../familiar-plugin-sdk/crates/familiar-wasm-abi" }
 grimoire-core = { path = "../grimoire-core" }
 grimoire-rpc = { path = "../grimoire-rpc" }
+grimoire-tapestry-bridge = { path = "../grimoire-tapestry-bridge" }
+leyline = { path = "../../../leyline-audio-graph/crates/leyline" }
+summoner-web = { path = "../../../summoner-plugin-host/crates/summoner-web" }
+tapestry-opfs = { path = "../../../tapestry-session-model/crates/tapestry-opfs" }
+tapestry-store = { path = "../../../tapestry-session-model/crates/tapestry-store" }

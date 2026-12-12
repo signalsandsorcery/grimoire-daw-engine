@@ -29,6 +29,20 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
         this.exports.grimoire_play(Number(msg.toneHz) || 220);
       } else if (msg.type === "stop") {
         this.exports.grimoire_stop();
+      } else if (msg.type === "gain") {
+        this.exports.grimoire_set_track_gain(Number(msg.value));
+      } else if (msg.type === "mute") {
+        this.exports.grimoire_set_track_mute(msg.value ? 1 : 0);
+      } else if (msg.type === "eq") {
+        this.exports.grimoire_set_eq_freq(Number(msg.value));
+      } else if (msg.type === "delayMix") {
+        this.exports.grimoire_set_delay_mix(Number(msg.value));
+      } else if (msg.type === "testPlugin") {
+        const res = this.exports.grimoire_test_plugin(Number(msg.kind) || 0);
+        this.port.postMessage({ type: "plugin", id: msg.id, result: res });
+      } else if (msg.type === "saveSnapshot") {
+        const rev = this.exports.grimoire_save_snapshot();
+        this.port.postMessage({ type: "snapshot", revision: String(rev) });
       }
     };
   }
