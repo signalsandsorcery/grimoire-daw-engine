@@ -1,3 +1,5 @@
+import { formatTransport, linearToDbfs, meterFillRatio } from "/glyphwork.js";
+
 const playBtn = document.getElementById("playBtn");
 const stopBtn = document.getElementById("stopBtn");
 const freqInput = document.getElementById("freqInput");
@@ -24,6 +26,8 @@ const unfreezeBtn = document.getElementById("unfreezeBtn");
 const pluginSelect = document.getElementById("pluginSelect");
 const choosePluginBtn = document.getElementById("choosePluginBtn");
 const statusEl = document.getElementById("status");
+const transportReadout = document.getElementById("transportReadout");
+const dbReadout = document.getElementById("dbReadout");
 const peakMeter = document.getElementById("peakMeter");
 const logEl = document.getElementById("log");
 
@@ -54,7 +58,9 @@ async function ensureAudio() {
   workletNode.port.onmessage = (ev) => {
     const msg = ev.data || {};
     if (msg.type === "meter") {
-      peakMeter.value = msg.peak || 0;
+      const pk = msg.peak || 0;
+      peakMeter.value = meterFillRatio(pk);
+      dbReadout.textContent = linearToDbfs(pk).toFixed(1) + " dBFS";
     } else if (msg.type === "ready") {
       appendLog("Studio WASM AudioWorklet ready @ " + audioCtx.sampleRate + " Hz (COI=" + self.crossOriginIsolated + ")");
     } else if (msg.type === "plugin") {
@@ -79,6 +85,7 @@ playBtn.addEventListener("click", async () => {
     const freq = Number(freqInput.value) || 220;
     workletNode.port.postMessage({ type: "play", toneHz: freq });
     statusEl.textContent = "Playing " + freq + " Hz";
+    transportReadout.textContent = formatTransport({ playing: true, bar: 1, beat: 1, bpm: 120 });
     appendLog("Play " + freq + " Hz");
   } catch (err) {
     statusEl.textContent = "Error";

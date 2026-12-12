@@ -18,7 +18,13 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
-fn handle_client(mut stream: TcpStream, web_dir: &Path, wasm_path: &Path, plugin_wasm_path: &Path) {
+fn handle_client(
+    mut stream: TcpStream,
+    web_dir: &Path,
+    wasm_path: &Path,
+    plugin_wasm_path: &Path,
+    glyphwork_path: &Path,
+) {
     let mut buf = [0u8; 2048];
     let Ok(n) = stream.read(&mut buf) else {
         return;
@@ -47,6 +53,10 @@ fn handle_client(mut stream: TcpStream, web_dir: &Path, wasm_path: &Path, plugin
         "/opfs-worker.js" => match fs::read(web_dir.join("opfs-worker.js")) {
             Ok(b) => ("200 OK", content_type(".js"), b),
             Err(_) => ("404 Not Found", "text/plain", b"opfs-worker.js not found".to_vec()),
+        },
+        "/glyphwork.js" => match fs::read(glyphwork_path) {
+            Ok(b) => ("200 OK", content_type(".js"), b),
+            Err(_) => ("404 Not Found", "text/plain", b"glyphwork.js not found".to_vec()),
         },
         "/grimoire_web.wasm" => match fs::read(wasm_path) {
             Ok(b) => ("200 OK", content_type(".wasm"), b),
@@ -88,12 +98,18 @@ fn main() {
         .join("release");
     let wasm_path = release_dir.join("grimoire_web.wasm");
     let plugin_wasm_path = release_dir.join("familiar_gain_wasm.wasm");
+    let glyphwork_path = workspace_root
+        .parent()
+        .unwrap_or(workspace_root)
+        .join("glyphwork-audio-ui")
+        .join("dist")
+        .join("index.js");
 
     let listener = TcpListener::bind(&addr).expect("bind local HTTP server");
     println!("Grimoire Web dev server listening at http://{addr}");
     println!("Serving WASM from {}", wasm_path.display());
 
     for stream in listener.incoming().flatten() {
-        handle_client(stream, &web_dir, &wasm_path, &plugin_wasm_path);
+        handle_client(stream, &web_dir, &wasm_path, &plugin_wasm_path, &glyphwork_path);
     }
 }
