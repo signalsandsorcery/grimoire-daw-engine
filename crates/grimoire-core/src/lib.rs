@@ -308,6 +308,7 @@ struct ScheduledTransport {
 #[derive(Clone, Copy)]
 struct TxEntry {
     project: ProjectId,
+    session_generation: u64,
     status: TxStatus,
 }
 
@@ -592,8 +593,14 @@ impl<H: PluginHost> GrimoireCore<H> {
             tx_id,
             expected_revision,
         };
-        self.pending_txs
-            .insert(tx_id, TxEntry { project, status });
+        self.pending_txs.insert(
+            tx_id,
+            TxEntry {
+                project,
+                session_generation: self.generation,
+                status,
+            },
+        );
         self.push_event(CoreEvent::TxUpdated(status));
         Ok(status)
     }
@@ -624,6 +631,8 @@ impl<H: PluginHost> GrimoireCore<H> {
         }
         if let CommitAck::Committed { revision } = ack
             && self.active_project == Some(entry.project)
+            && entry.session_generation == self.generation
+            && revision > self.project_revision
         {
             self.project_revision = revision;
         }
@@ -631,6 +640,7 @@ impl<H: PluginHost> GrimoireCore<H> {
             tx_id,
             TxEntry {
                 project: entry.project,
+                session_generation: entry.session_generation,
                 status: next_status,
             },
         );
@@ -1331,6 +1341,87 @@ mod tests {
                     generation: 2,
                 },
             }]
+        );
+    }
+
+    #[test]
+    fn s1027_same_project_reopen_ignores_prior_session_late_tx_ack() {
+        let mut core = GrimoireCore::new(NullPluginHost, 48_000);
+        let wb = WorkBudget {
+            max_units: 4,
+            has_background_executor: true,
+        };
+        core.submit(
+            CoreCommand::OpenProject {
+                project: ProjectId(10),
+                initial_revision: 4,
+            },
+            wb,
+        )
+        .unwrap();
+        let TxStatus::Accepted { tx_id: tx_old, .. } = core.begin_commit(4).unwrap() else {
+            panic!("expected Accepted");
+        };
+
+        core.submit(CoreCommand::CloseProject, wb).unwrap();
+        core.submit(
+            CoreCommand::OpenProject {
+                project: ProjectId(10),
+                initial_revision: 41,
+            },
+            wb,
+        )
+        .unwrap();
+
+        let status = core
+            .ack_commit(tx_old, CommitAck::Committed { revision: 4 })
+            .unwrap();
+        assert_eq!(
+            status,
+            TxStatus::Committed {
+                tx_id: tx_old,
+                revision: 4
+            }
+        );
+        assert_eq!(
+            core.project_revision(),
+            41,
+            "same-project reopen rev 41 must not be overwritten by prior session rev 4"
+        );
+    }
+
+    #[test]
+    fn s1027_out_of_order_older_tx_ack_never_rolls_back_newer_revision() {
+        let mut core = GrimoireCore::new(NullPluginHost, 48_000);
+        let wb = WorkBudget {
+            max_units: 4,
+            has_background_executor: true,
+        };
+        core.submit(
+            CoreCommand::OpenProject {
+                project: ProjectId(10),
+                initial_revision: 3,
+            },
+            wb,
+        )
+        .unwrap();
+        let TxStatus::Accepted { tx_id: tx_1, .. } = core.begin_commit(3).unwrap() else {
+            panic!("expected Accepted");
+        };
+        let TxStatus::Accepted { tx_id: tx_2, .. } = core.begin_commit(4).unwrap() else {
+            panic!("expected Accepted");
+        };
+
+        core.ack_commit(tx_2, CommitAck::Committed { revision: 5 })
+            .unwrap();
+        assert_eq!(core.project_revision(), 5);
+
+        core.ack_commit(tx_1, CommitAck::Committed { revision: 4 })
+            .unwrap();
+        assert_eq!(
+            core.project_revision(),
+            5,
+            "older rev 4 ack must not roll back newer rev 5"
         );
     }
 }
