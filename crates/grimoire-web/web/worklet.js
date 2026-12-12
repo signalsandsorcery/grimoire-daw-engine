@@ -43,6 +43,12 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
       } else if (msg.type === "saveSnapshot") {
         const rev = this.exports.grimoire_save_snapshot();
         this.port.postMessage({ type: "snapshot", revision: String(rev) });
+      } else if (msg.type === "noteOn") {
+        this.exports.grimoire_note_on(msg.key & 0x7f, msg.velocity & 0x7f);
+      } else if (msg.type === "noteOff") {
+        this.exports.grimoire_note_off(msg.key & 0x7f);
+      } else if (msg.type === "recordArm") {
+        this.exports.grimoire_record_arm(msg.armed ? 1 : 0);
       } else if (msg.type === "rpc" && msg.json) {
         const enc = new TextEncoder().encode(msg.json);
         const ptr = this.exports.grimoire_alloc(enc.length);
@@ -56,13 +62,21 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
     };
   }
 
-  process(_inputs, outputs) {
+  process(inputs, outputs) {
     const out = outputs[0];
     if (!out || out.length === 0) return true;
     const frames = out[0].length;
     if (!this.exports || !this.mem) {
       for (let c = 0; c < out.length; c++) out[c].fill(0);
       return true;
+    }
+
+    const inp = inputs[0] && inputs[0][0];
+    if (inp && inp.length === frames && this.exports.grimoire_record_input) {
+      const inPtr = this.exports.grimoire_alloc(frames * 4);
+      new Float32Array(this.mem.buffer, inPtr, frames).set(inp);
+      this.exports.grimoire_record_input(inPtr, frames);
+      this.exports.grimoire_dealloc(inPtr, frames * 4);
     }
 
     const rendered = this.exports.grimoire_render(frames);

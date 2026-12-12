@@ -122,6 +122,7 @@ dependencies = [
  "grimoire-rpc",
  "grimoire-tapestry-bridge",
  "leyline",
+ "procession",
  "scriptorium-codec",
  "serde_json",
  "summoner-web",

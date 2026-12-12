@@ -44,6 +44,10 @@ fn handle_client(mut stream: TcpStream, web_dir: &Path, wasm_path: &Path) {
             Ok(b) => ("200 OK", content_type(".js"), b),
             Err(_) => ("404 Not Found", "text/plain", b"worklet.js not found".to_vec()),
         },
+        "/opfs-worker.js" => match fs::read(web_dir.join("opfs-worker.js")) {
+            Ok(b) => ("200 OK", content_type(".js"), b),
+            Err(_) => ("404 Not Found", "text/plain", b"opfs-worker.js not found".to_vec()),
+        },
         "/grimoire_web.wasm" => match fs::read(wasm_path) {
             Ok(b) => ("200 OK", content_type(".wasm"), b),
             Err(_) => (

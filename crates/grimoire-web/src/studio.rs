@@ -3,11 +3,17 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use cantrips::biquad::{Biquad, BiquadConfig, BiquadMode};
 use familiar_wasm_abi::{FAMILIAR_ABI_V1, FamiliarProcessor, GainProcessor, validate_and_process};
 use grimoire_core::CoreError;
 use grimoire_rpc::MethodModule;
+use procession::{
+    AudioId, AudioSource, Body as ProcBody, Caps, Config as ProcConfig, Lane, LaneId, LaneKind,
+    PPQ, Plan, Player as ProcPlayer, PlayerCaps, Region, RegionId, Sequencer, Source, TestMap,
+    Timeline, Window,
+};
 use scriptorium_codec::{decode as decode_wav_aiff, qoa};
 use serde_json::{Value, json};
 use summoner_web::{LoadResolution, Wam2Descriptor, WebPluginHost, WebPluginSource};
@@ -56,7 +62,31 @@ pub struct WebScene {
     pub launched: bool,
 }
 
-/// Shared Studio DAW session state (tracks, scenes, plugin host).
+const MAX_RECORD_FRAMES: usize = 48_000 * 10;
+
+/// Active polyphonic WebMIDI / virtual keyboard voice.
+#[derive(Clone, Copy, Debug)]
+pub struct MidiVoice {
+    /// MIDI note number (`0..=127`).
+    pub key: u8,
+    /// Normalized velocity (`0.0..=1.0`).
+    pub velocity: f32,
+    /// Oscillator phase (`0.0..1.0`).
+    pub phase: f32,
+}
+
+/// Active `Procession` timeline region state.
+#[derive(Clone, Copy, Debug)]
+pub struct TimelinePlayback {
+    /// Whether `Procession` timeline gating is enabled.
+    pub enabled: bool,
+    /// Current sample frame cursor.
+    pub frame_cursor: u64,
+    /// Whether the timeline region is currently active.
+    pub region_active: bool,
+}
+
+/// Shared Studio DAW session state (tracks, scenes, timeline, MIDI, recording, plugin host).
 pub struct StudioSession {
     /// Sample rate in Hz.
     pub sample_rate: u32,
@@ -68,6 +98,18 @@ pub struct StudioSession {
     pub scenes: Vec<WebScene>,
     /// Web plugin host (`FamiliarWasm`, `Wam2`, `CompanionNative`).
     pub web_host: WebPluginHost,
+    /// `Procession` timeline player (pre-allocated).
+    pub proc_player: ProcPlayer,
+    /// Pre-allocated block events scratch for `Procession`.
+    pub proc_events: Vec<(u32, ProcBody)>,
+    /// Timeline playback state.
+    pub timeline: TimelinePlayback,
+    /// Active MIDI voices (pre-allocated capacity).
+    pub midi_voices: Vec<MidiVoice>,
+    /// Whether audio input recording is armed.
+    pub record_armed: bool,
+    /// Pre-allocated recording buffer.
+    pub recorded_pcm: Vec<f32>,
     next_track_id: u32,
     next_scene_id: u32,
 }
@@ -141,6 +183,20 @@ impl StudioSession {
             tracks: vec![default_track],
             scenes: Vec::new(),
             web_host,
+            proc_player: ProcPlayer::new(PlayerCaps {
+                queued_events: 256,
+                held_notes: 32,
+                lanes: 8,
+            }),
+            proc_events: Vec::with_capacity(64),
+            timeline: TimelinePlayback {
+                enabled: false,
+                frame_cursor: 0,
+                region_active: false,
+            },
+            midi_voices: Vec::with_capacity(16),
+            record_armed: false,
+            recorded_pcm: Vec::with_capacity(MAX_RECORD_FRAMES),
             next_track_id: 2,
             next_scene_id: 1,
         }
@@ -341,13 +397,186 @@ impl StudioSession {
         Ok(())
     }
 
-    /// Renders `frames` of summed active/frozen/clip tracks into `out` (mono).
+    /// Configures a `Procession` timeline arrangement of `bars` bars at `bpm` and compiles it.
+    pub fn setup_timeline(&mut self, bars: u32, bpm: f64) -> Result<u64, CoreError> {
+        let rate = self.sample_rate;
+        let bars = bars.clamp(1, 16);
+        let millibpm = (bpm.clamp(20.0, 300.0) * 1000.0).round() as u32;
+        let length_ticks = i64::from(bars) * 4 * PPQ;
+        let map = Arc::new(TestMap::new(rate, millibpm));
+        let total_frames = ((f64::from(bars) * 4.0 * 60.0 / bpm.clamp(20.0, 300.0)) * f64::from(rate))
+            .round() as u64;
+
+        let timeline = Timeline {
+            lanes: vec![Lane::new(LaneId(1), LaneKind::Audio).with_region(Region::new(
+                RegionId(1),
+                0,
+                length_ticks,
+                Source::Audio {
+                    id: AudioId(1),
+                    window: Window::at(0),
+                },
+            ))],
+            sources: vec![AudioSource {
+                id: AudioId(1),
+                frames: total_frames.max(1),
+                sample_rate: rate,
+            }],
+            ..Timeline::default()
+        };
+        let cfg = ProcConfig::defaults(rate, 512, Caps::fitting(&timeline));
+        let mut seq = Sequencer::new(cfg, map).map_err(|e| CoreError::Unsupported {
+            reason: format!("procession sequencer error: {e:?}"),
+        })?;
+        seq.set_timeline(&timeline, 0)
+            .map_err(|e| CoreError::Unsupported {
+                reason: format!("procession timeline error: {e:?}"),
+            })?;
+        seq.play(0).map_err(|e| CoreError::Unsupported {
+            reason: format!("procession play error: {e:?}"),
+        })?;
+
+        self.proc_player.clear();
+        let mut plan = Plan::with_capacity(256);
+        loop {
+            plan.clear();
+            let compiled = seq
+                .compile(total_frames + 1024, &mut plan)
+                .map_err(|e| CoreError::Unsupported {
+                    reason: format!("procession compile error: {e:?}"),
+                })?;
+            for &ev in plan.events() {
+                self.proc_player.push(ev).map_err(|_| CoreError::QueueFull {
+                    kind: "procession_events",
+                    capacity: 256,
+                })?;
+            }
+            if compiled.complete {
+                break;
+            }
+        }
+        self.timeline = TimelinePlayback {
+            enabled: true,
+            frame_cursor: 0,
+            region_active: false,
+        };
+        Ok(total_frames)
+    }
+
+    /// Triggers a MIDI Note On (`key` 0..=127, `velocity` 0..=127).
+    pub fn note_on(&mut self, key: u8, velocity: u8) {
+        if velocity == 0 {
+            self.note_off(key);
+            return;
+        }
+        self.midi_voices.retain(|v| v.key != key);
+        if self.midi_voices.len() < 16 {
+            self.midi_voices.push(MidiVoice {
+                key,
+                velocity: f32::from(velocity) / 127.0,
+                phase: 0.0,
+            });
+        }
+    }
+
+    /// Triggers a MIDI Note Off for `key`.
+    pub fn note_off(&mut self, key: u8) {
+        self.midi_voices.retain(|v| v.key != key);
+    }
+
+    /// Arms or disarms audio input recording (clearing prior buffer when arming).
+    pub fn arm_record(&mut self, armed: bool) {
+        if armed && !self.record_armed {
+            self.recorded_pcm.clear();
+        }
+        self.record_armed = armed;
+    }
+
+    /// Appends captured microphone/input frames into the pre-allocated recording buffer.
+    pub fn record_input(&mut self, samples: &[f32]) {
+        if !self.record_armed {
+            return;
+        }
+        let avail = self.recorded_pcm.capacity().saturating_sub(self.recorded_pcm.len());
+        let count = samples.len().min(avail);
+        self.recorded_pcm.extend_from_slice(&samples[..count]);
+    }
+
+    /// Commits the recorded audio buffer to a new `WebTrack` and returns `(track_id, frames)`.
+    pub fn commit_recording_to_track(&mut self, name: &str) -> Result<(u32, usize), CoreError> {
+        if self.recorded_pcm.is_empty() {
+            return Err(CoreError::Unsupported {
+                reason: "no recorded audio frames to commit".into(),
+            });
+        }
+        let frames = self.recorded_pcm.len();
+        let id = self.next_track_id;
+        self.next_track_id += 1;
+        let clip = core::mem::take(&mut self.recorded_pcm);
+        self.recorded_pcm = Vec::with_capacity(MAX_RECORD_FRAMES);
+        self.record_armed = false;
+        self.tracks.push(WebTrack {
+            id,
+            name: name.to_string(),
+            tone_hz: 220.0,
+            gain: 1.0,
+            muted: false,
+            solo: false,
+            plugin_id: "familiar:gain".into(),
+            frozen: false,
+            frozen_audio: Vec::new(),
+            frozen_cursor: 0,
+            phase: 0.0,
+            clip,
+            clip_cursor: 0,
+        });
+        Ok((id, frames))
+    }
+
+    /// Renders `frames` of summed active/frozen/clip tracks, `Procession` timeline gate, and MIDI voices.
     pub fn render_tracks(&mut self, out: &mut [f32]) {
         out.fill(0.0);
+        let rate = self.sample_rate as f32;
+
+        // Render polyphonic MIDI voices even if timeline transport is stopped (live keyboard play)
+        for voice in &mut self.midi_voices {
+            let hz = 440.0 * 2.0f32.powf((f32::from(voice.key) - 69.0) / 12.0);
+            let step = hz / rate;
+            let amp = 0.25 * voice.velocity;
+            for s in out.iter_mut() {
+                *s += amp * (voice.phase * core::f32::consts::TAU).sin();
+                voice.phase = (voice.phase + step).fract();
+            }
+        }
+
         if !self.playing {
             return;
         }
-        let rate = self.sample_rate as f32;
+
+        if self.timeline.enabled {
+            self.proc_events.clear();
+            let proc_events = &mut self.proc_events;
+            self.proc_player
+                .render(self.timeline.frame_cursor, out.len() as u32, &mut |off, ev| {
+                    proc_events.push((off, ev.body));
+                });
+            let mut ev_idx = 0usize;
+            for i in 0..out.len() {
+                while ev_idx < self.proc_events.len() && self.proc_events[ev_idx].0 <= i as u32 {
+                    match self.proc_events[ev_idx].1 {
+                        ProcBody::RegionStart { .. } => self.timeline.region_active = true,
+                        ProcBody::RegionStop { .. } => self.timeline.region_active = false,
+                        _ => {}
+                    }
+                    ev_idx += 1;
+                }
+            }
+            self.timeline.frame_cursor += out.len() as u64;
+            if !self.timeline.region_active {
+                return;
+            }
+        }
+
         let any_solo = self.tracks.iter().any(|t| t.solo);
 
         for track in &mut self.tracks {
@@ -462,9 +691,43 @@ impl MethodModule for StudioRpcModule {
                 s.launch_scene(scene_id)?;
                 Ok(json!({ "sceneId": scene_id, "launched": true }))
             }
+            "timeline.setup" => {
+                let bars = params.get("bars").and_then(Value::as_u64).unwrap_or(2) as u32;
+                let bpm = params.get("bpm").and_then(Value::as_f64).unwrap_or(120.0);
+                let total_frames = s.setup_timeline(bars, bpm)?;
+                Ok(json!({ "bars": bars, "bpm": bpm, "totalFrames": total_frames }))
+            }
+            "midi.note_on" => {
+                let key = params.get("key").and_then(Value::as_u64).unwrap_or(60) as u8;
+                let velocity = params.get("velocity").and_then(Value::as_u64).unwrap_or(100) as u8;
+                s.note_on(key, velocity);
+                Ok(json!({ "key": key, "velocity": velocity, "voices": s.midi_voices.len() }))
+            }
+            "midi.note_off" => {
+                let key = params.get("key").and_then(Value::as_u64).unwrap_or(60) as u8;
+                s.note_off(key);
+                Ok(json!({ "key": key, "voices": s.midi_voices.len() }))
+            }
+            "record.arm" => {
+                let armed = params.get("armed").and_then(Value::as_bool).unwrap_or(true);
+                s.arm_record(armed);
+                Ok(json!({ "armed": s.record_armed }))
+            }
+            "record.commit" => {
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Recorded Take");
+                let (track_id, frames) = s.commit_recording_to_track(name)?;
+                Ok(json!({ "trackId": track_id, "frames": frames }))
+            }
             "state" => Ok(json!({
                 "tracks": s.tracks.len(),
                 "scenes": s.scenes.len(),
+                "midiVoices": s.midi_voices.len(),
+                "recordArmed": s.record_armed,
+                "recordedFrames": s.recorded_pcm.len(),
+                "timelineEnabled": s.timeline.enabled,
             })),
             _ => Err(CoreError::Unsupported {
                 reason: format!("unknown studio method: {method}"),

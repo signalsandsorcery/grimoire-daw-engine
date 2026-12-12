@@ -614,6 +614,38 @@ pub extern "C" fn grimoire_set_delay_mix(mix: f32) {
     let _ = with_engine(|e| e.set_delay_mix(mix));
 }
 
+/// Triggers a MIDI Note On (`key` 0..=127, `velocity` 0..=127).
+#[unsafe(no_mangle)]
+pub extern "C" fn grimoire_note_on(key: u8, velocity: u8) {
+    let _ = with_engine(|e| e.studio.borrow_mut().note_on(key, velocity));
+}
+
+/// Triggers a MIDI Note Off for `key`.
+#[unsafe(no_mangle)]
+pub extern "C" fn grimoire_note_off(key: u8) {
+    let _ = with_engine(|e| e.studio.borrow_mut().note_off(key));
+}
+
+/// Arms (`armed != 0`) or disarms (`0`) audio input recording.
+#[unsafe(no_mangle)]
+pub extern "C" fn grimoire_record_arm(armed: i32) {
+    let _ = with_engine(|e| e.studio.borrow_mut().arm_record(armed != 0));
+}
+
+/// Records `frames` mono `f32` samples from `ptr` into the pre-allocated recording buffer.
+///
+/// # Safety
+/// `ptr` must be valid for reads of `frames` `f32` elements.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn grimoire_record_input(ptr: *const f32, frames: u32) {
+    if ptr.is_null() || frames == 0 {
+        return;
+    }
+    // SAFETY: caller guarantees `ptr` is valid for `frames` f32 elements.
+    let samples = unsafe { core::slice::from_raw_parts(ptr, frames as usize) };
+    let _ = with_engine(|e| e.studio.borrow_mut().record_input(samples));
+}
+
 /// Commits a `Tapestry` OPFS session snapshot and returns the committed revision (or `-1`).
 #[unsafe(no_mangle)]
 pub extern "C" fn grimoire_save_snapshot() -> i64 {

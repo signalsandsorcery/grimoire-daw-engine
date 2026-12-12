@@ -11,6 +11,12 @@ const delayVal = document.getElementById("delayVal");
 const loadFamiliarBtn = document.getElementById("loadFamiliarBtn");
 const loadVstBtn = document.getElementById("loadVstBtn");
 const saveSnapBtn = document.getElementById("saveSnapBtn");
+const loadSnapBtn = document.getElementById("loadSnapBtn");
+const timelineBtn = document.getElementById("timelineBtn");
+const midiBtn = document.getElementById("midiBtn");
+const c4Btn = document.getElementById("c4Btn");
+const recArmBtn = document.getElementById("recArmBtn");
+const recCommitBtn = document.getElementById("recCommitBtn");
 const genTrackBtn = document.getElementById("genTrackBtn");
 const createSceneBtn = document.getElementById("createSceneBtn");
 const freezeBtn = document.getElementById("freezeBtn");
@@ -40,7 +46,7 @@ async function ensureAudio() {
   await audioCtx.audioWorklet.addModule("/worklet.js");
 
   workletNode = new AudioWorkletNode(audioCtx, "grimoire-worklet", {
-    numberOfInputs: 0,
+    numberOfInputs: 1,
     numberOfOutputs: 1,
     outputChannelCount: [2],
     processorOptions: { wasmBytes, sampleRate: audioCtx.sampleRate },
@@ -117,10 +123,94 @@ loadVstBtn.addEventListener("click", async () => {
   workletNode.port.postMessage({ type: "testPlugin", kind: 1, id: "vst3:native-only" });
 });
 
+const opfsWorker = typeof Worker !== "undefined" ? new Worker("/opfs-worker.js") : null;
+let opfsReqId = 1;
+function callOpfs(op, payload) {
+  if (!opfsWorker) return Promise.reject(new Error("Web Worker unavailable"));
+  return new Promise((resolve, reject) => {
+    const id = opfsReqId++;
+    const handler = (ev) => {
+      if (ev.data && ev.data.id === id) {
+        opfsWorker.removeEventListener("message", handler);
+        ev.data.ok ? resolve(ev.data) : reject(new Error(ev.data.error));
+      }
+    };
+    opfsWorker.addEventListener("message", handler);
+    opfsWorker.postMessage({ id, op, filename: "session.json", payload });
+  });
+}
+
 saveSnapBtn.addEventListener("click", async () => {
   await ensureAudio();
   workletNode.port.postMessage({ type: "saveSnapshot" });
+  try {
+    const snap = JSON.stringify({
+      gain: Number(gainSlider.value),
+      muted: muteChk.checked,
+      eqHz: Number(eqSlider.value),
+      delayMix: Number(delaySlider.value),
+      toneHz: Number(freqInput.value),
+    });
+    const res = await callOpfs("write", snap);
+    appendLog("Browser OPFS Worker wrote " + res.bytes + " bytes");
+  } catch (err) {
+    appendLog("Browser OPFS write note: " + err.message);
+  }
 });
+
+loadSnapBtn.addEventListener("click", async () => {
+  try {
+    const res = await callOpfs("read");
+    appendLog("Browser OPFS Worker read: " + res.payload);
+  } catch (err) {
+    appendLog("Browser OPFS read note: " + err.message);
+  }
+});
+
+timelineBtn.addEventListener("click", () => sendRpc("studio.timeline.setup", { bars: 2, bpm: 120 }));
+
+midiBtn.addEventListener("click", async () => {
+  if (!navigator.requestMIDIAccess) {
+    appendLog("WebMIDI not supported in this browser");
+    return;
+  }
+  await ensureAudio();
+  const access = await navigator.requestMIDIAccess();
+  for (const input of access.inputs.values()) {
+    input.onmidimessage = (m) => {
+      const [status, key, vel] = m.data;
+      const cmd = status & 0xf0;
+      if (cmd === 0x90 && vel > 0) workletNode.port.postMessage({ type: "noteOn", key, velocity: vel });
+      else if (cmd === 0x80 || (cmd === 0x90 && vel === 0)) workletNode.port.postMessage({ type: "noteOff", key });
+    };
+  }
+  appendLog("WebMIDI connected (" + access.inputs.size + " inputs)");
+});
+
+c4Btn.addEventListener("mousedown", async () => {
+  await ensureAudio();
+  if (audioCtx.state === "suspended") await audioCtx.resume();
+  workletNode.port.postMessage({ type: "noteOn", key: 60, velocity: 100 });
+});
+c4Btn.addEventListener("mouseup", () => {
+  if (workletNode) workletNode.port.postMessage({ type: "noteOff", key: 60 });
+});
+
+recArmBtn.addEventListener("click", async () => {
+  await ensureAudio();
+  if (audioCtx.state === "suspended") await audioCtx.resume();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const src = audioCtx.createMediaStreamSource(stream);
+    src.connect(workletNode);
+    workletNode.port.postMessage({ type: "recordArm", armed: true });
+    appendLog("Mic connected and armed for recording");
+  } catch (err) {
+    appendLog("Mic capture error: " + err.message);
+  }
+});
+
+recCommitBtn.addEventListener("click", () => sendRpc("studio.record.commit", { name: "Mic Take" }));
 
 let rpcId = 1;
 async function sendRpc(method, params) {

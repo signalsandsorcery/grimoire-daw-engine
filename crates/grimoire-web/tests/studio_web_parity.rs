@@ -464,3 +464,108 @@ fn web_studio_scriptorium_qoa_clip_playback_zero_alloc_in_leyline() {
     assert_eq!(AUDIO_FREES.load(Ordering::Relaxed), 0);
     assert!(eng.last_peak() > 0.05 && eng.last_peak() <= 0.72);
 }
+
+#[test]
+fn web_studio_procession_timeline_region_gating() {
+    let mut eng = WebEngine::new(48_000);
+    let rpc = |eng: &mut WebEngine, req: &str| {
+        std::str::from_utf8(eng.handle_rpc(req))
+            .unwrap()
+            .to_owned()
+    };
+
+    // 1 bar at 240 bpm / 48 kHz = 48_000 frames (4 beats = 1.0s)
+    let setup = rpc(
+        &mut eng,
+        r#"{"jsonrpc":"2.0","id":1,"method":"studio.timeline.setup","params":{"bars":1,"bpm":240.0}}"#,
+    );
+    assert!(setup.contains("\"totalFrames\":48000"));
+    assert!(eng.play(220.0));
+
+    // Inside [0, 48_000): Procession region active -> audio sounds
+    let mut active_peak = 0.0f32;
+    for _ in 0..(48_000 / 256) {
+        assert_eq!(eng.render(256), 256);
+        active_peak = active_peak.max(eng.last_peak());
+    }
+    assert!(active_peak > 0.05 && active_peak <= 0.72);
+
+    // Drain StereoDelay tail past RegionStop at 48_000 -> decays to silence
+    for _ in 0..80 {
+        eng.render(256);
+    }
+    assert!(
+        eng.last_peak() < 1e-4,
+        "after Procession RegionStop, output must decay to silence"
+    );
+}
+
+#[test]
+fn web_studio_midi_polyphonic_note_on_off_zero_alloc() {
+    use grimoire_web::{grimoire_note_off, grimoire_note_on};
+
+    assert_eq!(grimoire_init(48_000), 0);
+    grimoire_note_on(60, 100);
+    grimoire_note_on(64, 100);
+    grimoire_note_on(67, 100);
+    assert_eq!(grimoire_render(128), 128);
+
+    AUDIO_ALLOCS.store(0, Ordering::Relaxed);
+    AUDIO_REALLOCS.store(0, Ordering::Relaxed);
+    AUDIO_FREES.store(0, Ordering::Relaxed);
+
+    IN_AUDIO.with(|f| f.set(true));
+    for _ in 0..16 {
+        assert_eq!(grimoire_render(128), 128);
+    }
+    IN_AUDIO.with(|f| f.set(false));
+
+    assert_eq!(AUDIO_ALLOCS.load(Ordering::Relaxed), 0);
+    assert_eq!(AUDIO_REALLOCS.load(Ordering::Relaxed), 0);
+    assert_eq!(AUDIO_FREES.load(Ordering::Relaxed), 0);
+    assert!(grimoire_peak() > 0.05 && grimoire_peak() <= 0.72);
+
+    grimoire_note_off(60);
+    grimoire_note_off(64);
+    grimoire_note_off(67);
+    for _ in 0..200 {
+        grimoire_render(128);
+    }
+    assert!(grimoire_peak() < 1e-4);
+}
+
+#[test]
+fn web_studio_audio_record_and_commit_to_track() {
+    let mut eng = WebEngine::new(48_000);
+    let rpc = |eng: &mut WebEngine, req: &str| {
+        std::str::from_utf8(eng.handle_rpc(req))
+            .unwrap()
+            .to_owned()
+    };
+
+    let armed = rpc(
+        &mut eng,
+        r#"{"jsonrpc":"2.0","id":1,"method":"studio.record.arm","params":{"armed":true}}"#,
+    );
+    assert!(armed.contains("\"armed\":true"));
+
+    let mic_take: Vec<f32> = (0..1_024)
+        .map(|i| 0.3 * (i as f32 * 440.0 / 48_000.0 * std::f32::consts::TAU).sin())
+        .collect();
+    eng.studio().borrow_mut().record_input(&mic_take);
+
+    let committed = rpc(
+        &mut eng,
+        r#"{"jsonrpc":"2.0","id":2,"method":"studio.record.commit","params":{"name":"Mic Take"}}"#,
+    );
+    assert!(committed.contains("\"trackId\":2"));
+    assert!(committed.contains("\"frames\":1024"));
+
+    // Mute Track 1 so only the recorded take on Track 2 plays
+    eng.studio().borrow_mut().tracks[0].muted = true;
+    assert!(eng.play(220.0));
+    for _ in 0..8 {
+        assert_eq!(eng.render(128), 128);
+    }
+    assert!(eng.last_peak() > 0.05 && eng.last_peak() <= 0.72);
+}
