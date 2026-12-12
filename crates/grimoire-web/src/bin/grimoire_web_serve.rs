@@ -18,7 +18,7 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
-fn handle_client(mut stream: TcpStream, web_dir: &Path, wasm_path: &Path) {
+fn handle_client(mut stream: TcpStream, web_dir: &Path, wasm_path: &Path, plugin_wasm_path: &Path) {
     let mut buf = [0u8; 2048];
     let Ok(n) = stream.read(&mut buf) else {
         return;
@@ -56,6 +56,14 @@ fn handle_client(mut stream: TcpStream, web_dir: &Path, wasm_path: &Path) {
                 b"grimoire_web.wasm not found (build with --target wasm32-unknown-unknown)".to_vec(),
             ),
         },
+        "/plugins/familiar_gain.wasm" => match fs::read(plugin_wasm_path) {
+            Ok(b) => ("200 OK", content_type(".wasm"), b),
+            Err(_) => (
+                "404 Not Found",
+                "text/plain",
+                b"familiar_gain_wasm.wasm not found".to_vec(),
+            ),
+        },
         _ => ("404 Not Found", "text/plain", b"Not Found".to_vec()),
     };
 
@@ -74,17 +82,18 @@ fn main() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let web_dir = manifest_dir.join("web");
     let workspace_root = manifest_dir.parent().and_then(Path::parent).unwrap_or(&manifest_dir);
-    let wasm_path = workspace_root
+    let release_dir = workspace_root
         .join("target")
         .join("wasm32-unknown-unknown")
-        .join("release")
-        .join("grimoire_web.wasm");
+        .join("release");
+    let wasm_path = release_dir.join("grimoire_web.wasm");
+    let plugin_wasm_path = release_dir.join("familiar_gain_wasm.wasm");
 
     let listener = TcpListener::bind(&addr).expect("bind local HTTP server");
     println!("Grimoire Web dev server listening at http://{addr}");
     println!("Serving WASM from {}", wasm_path.display());
 
     for stream in listener.incoming().flatten() {
-        handle_client(stream, &web_dir, &wasm_path);
+        handle_client(stream, &web_dir, &wasm_path, &plugin_wasm_path);
     }
 }

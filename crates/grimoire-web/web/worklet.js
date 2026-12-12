@@ -3,12 +3,15 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
     super();
     this.exports = null;
     this.mem = null;
+    this.pluginExports = null;
+    this.pluginMem = null;
     this.counter = 0;
     this.pendingMessages = [];
 
     const opts = (options && options.processorOptions) || {};
     const wasmBytes = opts.wasmBytes;
     const rate = opts.sampleRate || sampleRate || 48000;
+    this.rate = rate;
 
     if (wasmBytes) {
       WebAssembly.instantiate(wasmBytes, {})
@@ -62,6 +65,23 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
         this.exports.grimoire_note_off(msg.key & 0x7f);
       } else if (msg.type === "recordArm") {
         this.exports.grimoire_record_arm(msg.armed ? 1 : 0);
+      } else if (msg.type === "loadPluginWasm" && msg.wasmBytes) {
+        WebAssembly.instantiate(msg.wasmBytes, {})
+          .then((inst) => {
+            const p = inst.instance.exports;
+            const ver = p.familiar_abi_version();
+            if (ver !== 0x46414d01) {
+              throw new Error("Unsupported Familiar ABI version: 0x" + ver.toString(16));
+            }
+            p.familiar_prepare(this.rate, 128);
+            p.familiar_set_param(0, Number(msg.gain ?? 0.5));
+            this.pluginExports = p;
+            this.pluginMem = p.memory;
+            this.port.postMessage({ type: "pluginLoaded", id: msg.id, abi: "0x" + ver.toString(16) });
+          })
+          .catch((err) => {
+            this.port.postMessage({ type: "error", message: String(err) });
+          });
       } else if (msg.type === "rpc" && msg.json) {
         const enc = new TextEncoder().encode(msg.json);
         const ptr = this.exports.grimoire_alloc(enc.length);
@@ -97,6 +117,21 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
     for (let i = 0; i < rendered; i++) {
       out[0][i] = view[i * 2];
       if (out.length > 1) out[1][i] = view[i * 2 + 1];
+    }
+
+    if (this.pluginExports && this.pluginMem && rendered > 0) {
+      const p = this.pluginExports;
+      const buf = this.pluginMem.buffer;
+      new Float32Array(buf, p.familiar_in_ptr(0), rendered).set(out[0].subarray(0, rendered));
+      if (out.length > 1) {
+        new Float32Array(buf, p.familiar_in_ptr(1), rendered).set(out[1].subarray(0, rendered));
+      }
+      if (p.familiar_process(rendered) === 0) {
+        out[0].set(new Float32Array(buf, p.familiar_out_ptr(0), rendered));
+        if (out.length > 1) {
+          out[1].set(new Float32Array(buf, p.familiar_out_ptr(1), rendered));
+        }
+      }
     }
 
     if ((++this.counter & 7) === 0) {

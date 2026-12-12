@@ -59,6 +59,8 @@ async function ensureAudio() {
       appendLog("Studio WASM AudioWorklet ready @ " + audioCtx.sampleRate + " Hz (COI=" + self.crossOriginIsolated + ")");
     } else if (msg.type === "plugin") {
       appendLog("SummonerWeb(" + msg.id + ") -> " + (msg.result === 1 ? "InWorkletWasm" : "Unavailable (graceful fallback)"));
+    } else if (msg.type === "pluginLoaded") {
+      appendLog("Dynamic external WASM plugin loaded: " + msg.id + " (ABI=" + msg.abi + ")");
     } else if (msg.type === "snapshot") {
       appendLog("Tapestry OPFS split-tx committed revision " + msg.revision);
     } else if (msg.type === "rpc") {
@@ -116,6 +118,14 @@ delaySlider.addEventListener("input", () => {
 loadFamiliarBtn.addEventListener("click", async () => {
   await ensureAudio();
   workletNode.port.postMessage({ type: "testPlugin", kind: 0, id: "familiar:gain" });
+  try {
+    const resp = await fetch("/plugins/familiar_gain.wasm");
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const wasmBytes = await resp.arrayBuffer();
+    workletNode.port.postMessage({ type: "loadPluginWasm", id: "familiar:gain", wasmBytes, gain: 0.5 }, [wasmBytes]);
+  } catch (err) {
+    appendLog("Dynamic plugin fetch error: " + err.message);
+  }
 });
 
 loadVstBtn.addEventListener("click", async () => {

@@ -70,6 +70,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "familiar-gain-wasm"
+version = "0.1.0"
+dependencies = [
+ "familiar-wasm-abi",
+]
+
+[[package]]
 name = "familiar-wasm-abi"
 version = "0.1.0"
 

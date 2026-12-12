@@ -1,0 +1,15 @@
+[package]
+name = "familiar-gain-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Standalone FAMILIAR_ABI_V1 external WASM plugin module for dynamic browser AudioWorklet loading."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+familiar-wasm-abi = { path = "../../../familiar-plugin-sdk/crates/familiar-wasm-abi" }
