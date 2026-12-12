@@ -1,0 +1,562 @@
+//! Integration tests for `grimoire-saas-server`: multi-tenant ACL, `Tapestry` atomic commits
+//! and 409 conflicts, crash/restart persistence, CAS SHA-256 + 206 Range + peaks,
+//! Studio tool execution + headless WAV/QOA export, and COOP/COEP headers.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use grimoire_saas_server::RunningServer;
+use scriptorium_codec::{SampleFormat, decode as decode_wav, encode_wav, qoa};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let id = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "grimoire-saas-{label}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create temp test dir");
+        Self { path }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn http_req(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> (u16, BTreeMap<String, String>, Vec<u8>) {
+    let mut stream = TcpStream::connect(addr).expect("connect to server");
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).unwrap();
+    if !body.is_empty() {
+        stream.write_all(body).unwrap();
+    }
+
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let header_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("valid HTTP response");
+    let head_str = String::from_utf8_lossy(&raw[..header_end]);
+    let mut lines = head_str.split("\r\n");
+    let status_line = lines.next().unwrap();
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let mut hdrs = BTreeMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            hdrs.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+        }
+    }
+    let resp_body = raw[header_end + 4..].to_vec();
+    (status, hdrs, resp_body)
+}
+
+fn json_req(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    user: &str,
+    body: Option<Value>,
+) -> (u16, Value) {
+    let bytes = body
+        .map(|v| serde_json::to_vec(&v).unwrap())
+        .unwrap_or_default();
+    let (status, _, resp) = http_req(
+        addr,
+        method,
+        path,
+        &[
+            ("x-dev-user-id", user),
+            ("Content-Type", "application/json"),
+        ],
+        &bytes,
+    );
+    let parsed: Value = serde_json::from_slice(&resp).unwrap_or(Value::Null);
+    (status, parsed)
+}
+
+#[test]
+fn multi_user_tenant_isolation_returns_403_across_users() {
+    let dir = TempDir::new("acl");
+    let srv = RunningServer::start_local("127.0.0.1:0", &dir.path).unwrap();
+    let addr = srv.addr();
+
+    let (st, created) = json_req(
+        addr,
+        "POST",
+        "/api/v1/projects",
+        "user_local_alice",
+        Some(json!({ "title": "Alice Secret Song" })),
+    );
+    assert_eq!(st, 201);
+    let project_id = created["meta"]["id"].as_str().unwrap().to_owned();
+    let cur_gen = created["meta"]["current_generation"].as_u64().unwrap();
+
+    // Bob cannot see Alice's project in list
+    let (st, bob_list) = json_req(addr, "GET", "/api/v1/projects", "user_local_bob", None);
+    assert_eq!(st, 200);
+    assert_eq!(bob_list["projects"].as_array().unwrap().len(), 0);
+
+    // Bob receives 403 on GET, commits, tools, export, and revision restore
+    let (st, _) = json_req(
+        addr,
+        "GET",
+        &format!("/api/v1/projects/{project_id}"),
+        "user_local_bob",
+        None,
+    );
+    assert_eq!(st, 403);
+
+    let (st, _) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{project_id}/commits"),
+        "user_local_bob",
+        Some(json!({ "expected_generation": cur_gen, "summary": "hijack" })),
+    );
+    assert_eq!(st, 403);
+
+    let (st, _) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{project_id}/tools/execute"),
+        "user_local_bob",
+        Some(json!({ "method": "generate_track", "params": { "name": "Intruder" } })),
+    );
+    assert_eq!(st, 403);
+
+    let (st, _) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{project_id}/export"),
+        "user_local_bob",
+        Some(json!({ "format": "wav" })),
+    );
+    assert_eq!(st, 403);
+
+    let (st, _) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{project_id}/revisions/{cur_gen}/restore"),
+        "user_local_bob",
+        None,
+    );
+    assert_eq!(st, 403);
+}
+
+#[test]
+fn tapestry_atomic_commits_409_conflict_and_revision_restore() {
+    let dir = TempDir::new("commits");
+    let srv = RunningServer::start_local("127.0.0.1:0", &dir.path).unwrap();
+    let addr = srv.addr();
+
+    let (st, created) = json_req(
+        addr,
+        "POST",
+        "/api/v1/projects",
+        "user_local_steve",
+        Some(json!({ "title": "Gen Test" })),
+    );
+    assert_eq!(st, 201);
+    let pid = created["meta"]["id"].as_str().unwrap().to_owned();
+    let gen_a = created["meta"]["current_generation"].as_u64().unwrap();
+
+    // Commit gen_a -> gen_b with BPM = 135
+    let mut proj_b = created["project"].clone();
+    proj_b["bpm"] = json!(135.0);
+    let (st, res_b) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{pid}/commits"),
+        "user_local_steve",
+        Some(json!({
+            "expected_generation": gen_a,
+            "project": proj_b,
+            "summary": "Set BPM 135"
+        })),
+    );
+    assert_eq!(st, 200);
+    let gen_b = res_b["generation"].as_u64().unwrap();
+    assert!(gen_b > gen_a);
+
+    // Commit gen_b -> gen_c with BPM = 148
+    let mut proj_c = res_b["detail"]["project"].clone();
+    proj_c["bpm"] = json!(148.0);
+    let (st, res_c) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{pid}/commits"),
+        "user_local_steve",
+        Some(json!({
+            "expected_generation": gen_b,
+            "project": proj_c,
+            "summary": "Set BPM 148"
+        })),
+    );
+    assert_eq!(st, 200);
+    let gen_c = res_c["generation"].as_u64().unwrap();
+    assert!(gen_c > gen_b);
+
+    // Stale expected_generation = gen_a returns 409 Conflict with actual_generation = gen_c
+    let (st, conflict) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{pid}/commits"),
+        "user_local_steve",
+        Some(json!({
+            "expected_generation": gen_a,
+            "summary": "Stale write"
+        })),
+    );
+    assert_eq!(st, 409);
+    assert_eq!(conflict["actual_generation"].as_u64().unwrap(), gen_c);
+
+    // Restore gen_b -> creates monotonic gen_d with BPM = 135
+    let (st, restored) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{pid}/revisions/{gen_b}/restore"),
+        "user_local_steve",
+        None,
+    );
+    assert_eq!(st, 200);
+    let gen_d = restored["generation"].as_u64().unwrap();
+    assert!(gen_d > gen_c);
+    assert_eq!(restored["detail"]["project"]["bpm"].as_f64().unwrap(), 135.0);
+}
+
+#[test]
+fn server_crash_and_restart_persists_users_projects_and_blobs() {
+    let dir = TempDir::new("restart");
+    let pid: String;
+    let saved_gen: u64;
+    let tone: Vec<f32> = (0..1_024)
+        .map(|i| 0.4 * (i as f32 * 220.0 / 48_000.0 * std::f32::consts::TAU).sin())
+        .collect();
+    let wav_bytes = encode_wav(&[&tone, &tone], 48_000, SampleFormat::F32).unwrap();
+    let blob_sha = sha256_hex(&wav_bytes);
+
+    {
+        let srv = RunningServer::start_local("127.0.0.1:0", &dir.path).unwrap();
+        let addr = srv.addr();
+
+        let (st, created) = json_req(
+            addr,
+            "POST",
+            "/api/v1/projects",
+            "user_local_steve",
+            Some(json!({ "title": "Persisted Project" })),
+        );
+        assert_eq!(st, 201);
+        pid = created["meta"]["id"].as_str().unwrap().to_owned();
+
+        let (st, _, _) = http_req(
+            addr,
+            "PUT",
+            &format!("/api/v1/blobs/{blob_sha}?ext=wav&kind=stem"),
+            &[("x-dev-user-id", "user_local_steve")],
+            &wav_bytes,
+        );
+        assert_eq!(st, 200);
+
+        let (st, tool_res) = json_req(
+            addr,
+            "POST",
+            &format!("/api/v1/projects/{pid}/tools/execute"),
+            "user_local_steve",
+            Some(json!({ "method": "generate_track", "params": { "name": "Bass", "toneHz": 110.0 } })),
+        );
+        assert_eq!(st, 200);
+        saved_gen = tool_res["generation"].as_u64().unwrap();
+    }
+
+    // Restart completely fresh server instance on the exact same data_dir
+    let srv2 = RunningServer::start_local("127.0.0.1:0", &dir.path).unwrap();
+    let addr2 = srv2.addr();
+
+    let (st, list) = json_req(addr2, "GET", "/api/v1/projects", "user_local_steve", None);
+    assert_eq!(st, 200);
+    assert_eq!(list["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(list["projects"][0]["title"], "Persisted Project");
+    assert_eq!(list["projects"][0]["current_generation"].as_u64().unwrap(), saved_gen);
+
+    let (st, detail) = json_req(
+        addr2,
+        "GET",
+        &format!("/api/v1/projects/{pid}"),
+        "user_local_steve",
+        None,
+    );
+    assert_eq!(st, 200);
+    assert_eq!(detail["mixer_graph"]["tracks"].as_array().unwrap().len(), 2);
+
+    let (st, _, fetched_blob) = http_req(
+        addr2,
+        "GET",
+        &format!("/api/v1/blobs/{blob_sha}"),
+        &[("x-dev-user-id", "user_local_steve")],
+        &[],
+    );
+    assert_eq!(st, 200);
+    assert_eq!(fetched_blob, wav_bytes);
+}
+
+#[test]
+fn cas_blob_sha256_verification_dedup_range_206_and_peaks() {
+    let dir = TempDir::new("blobs");
+    let srv = RunningServer::start_local("127.0.0.1:0", &dir.path).unwrap();
+    let addr = srv.addr();
+
+    let tone: Vec<f32> = (0..2_048)
+        .map(|i| 0.5 * (i as f32 * 440.0 / 48_000.0 * std::f32::consts::TAU).sin())
+        .collect();
+    let qoa_bytes = qoa::encode_qoa(&[&tone, &tone], 48_000).unwrap();
+    let good_sha = sha256_hex(&qoa_bytes);
+    let bad_sha = "0".repeat(64);
+
+    // Mismatched SHA-256 rejected with 400
+    let (st, _, _) = http_req(
+        addr,
+        "PUT",
+        &format!("/api/v1/blobs/{bad_sha}?ext=qoa"),
+        &[("x-dev-user-id", "user_local_steve")],
+        &qoa_bytes,
+    );
+    assert_eq!(st, 400);
+
+    // Valid upload succeeds
+    let (st, _, _) = http_req(
+        addr,
+        "PUT",
+        &format!("/api/v1/blobs/{good_sha}?ext=qoa&kind=stem"),
+        &[("x-dev-user-id", "user_local_steve")],
+        &qoa_bytes,
+    );
+    assert_eq!(st, 200);
+
+    // HEAD confirms existence & byte length
+    let (st, hdrs, _) = http_req(
+        addr,
+        "HEAD",
+        &format!("/api/v1/blobs/{good_sha}"),
+        &[("x-dev-user-id", "user_local_steve")],
+        &[],
+    );
+    assert_eq!(st, 200);
+    assert_eq!(
+        hdrs.get("content-length").unwrap().parse::<usize>().unwrap(),
+        qoa_bytes.len()
+    );
+
+    // Byte Range request returns 206 Partial Content with exact bytes
+    let (st, _, partial) = http_req(
+        addr,
+        "GET",
+        &format!("/api/v1/blobs/{good_sha}"),
+        &[
+            ("x-dev-user-id", "user_local_steve"),
+            ("Range", "bytes=0-15"),
+        ],
+        &[],
+    );
+    assert_eq!(st, 206);
+    assert_eq!(partial, qoa_bytes[..16]);
+
+    // Precomputed waveform peaks exist
+    let (st, peaks_json) = json_req(
+        addr,
+        "GET",
+        &format!("/api/v1/blobs/{good_sha}/peaks"),
+        "user_local_steve",
+        None,
+    );
+    assert_eq!(st, 200);
+    assert_eq!(peaks_json["peaks"].as_array().unwrap().len(), 128);
+}
+
+#[test]
+fn studio_tools_execute_and_headless_wav_qoa_export() {
+    let dir = TempDir::new("tools");
+    let srv = RunningServer::start_local("127.0.0.1:0", &dir.path).unwrap();
+    let addr = srv.addr();
+
+    let (st, created) = json_req(
+        addr,
+        "POST",
+        "/api/v1/projects",
+        "user_local_steve",
+        Some(json!({ "title": "Workflow Song" })),
+    );
+    assert_eq!(st, 201);
+    let pid = created["meta"]["id"].as_str().unwrap().to_owned();
+
+    // Generate track 2, create scene, launch scene, choose plugin (with fallback), freeze & unfreeze
+    let (st, t2) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{pid}/tools/execute"),
+        "user_local_steve",
+        Some(json!({ "method": "generate_track", "params": { "name": "Pad", "toneHz": 330.0 } })),
+    );
+    assert_eq!(st, 200);
+    assert_eq!(t2["result"]["trackId"].as_u64().unwrap(), 2);
+
+    let (st, sc) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{pid}/tools/execute"),
+        "user_local_steve",
+        Some(json!({ "method": "create_scene", "params": { "name": "Drop", "tracks": [1, 2] } })),
+    );
+    assert_eq!(st, 200);
+    let scene_id = sc["result"]["sceneId"].as_u64().unwrap();
+
+    let (st, _) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{pid}/tools/execute"),
+        "user_local_steve",
+        Some(json!({ "method": "launch_scene", "params": { "sceneId": scene_id } })),
+    );
+    assert_eq!(st, 200);
+
+    let (st, chosen) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{pid}/tools/execute"),
+        "user_local_steve",
+        Some(json!({ "method": "choose_plugin", "params": { "trackId": 1, "pluginId": "vst3:surge-xt" } })),
+    );
+    assert_eq!(st, 200);
+    assert_eq!(chosen["result"]["pluginId"], "surge-xt-wasm");
+
+    let (st, frz) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{pid}/tools/execute"),
+        "user_local_steve",
+        Some(json!({ "method": "freeze_track", "params": { "trackId": 1 } })),
+    );
+    assert_eq!(st, 200);
+    assert_eq!(frz["result"]["frozen"], true);
+
+    let (st, unfrz) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{pid}/tools/execute"),
+        "user_local_steve",
+        Some(json!({ "method": "unfreeze_track", "params": { "trackId": 1 } })),
+    );
+    assert_eq!(st, 200);
+    assert_eq!(unfrz["result"]["frozen"], false);
+    assert_eq!(unfrz["result"]["pluginId"], "surge-xt-wasm");
+
+    // Export WAV and verify valid RIFF + decoded audio
+    let (st, wav_exp) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{pid}/export"),
+        "user_local_steve",
+        Some(json!({ "format": "wav" })),
+    );
+    assert_eq!(st, 200);
+    let wav_url = wav_exp["url"].as_str().unwrap();
+    let (st, _, wav_bytes) = http_req(
+        addr,
+        "GET",
+        wav_url,
+        &[("x-dev-user-id", "user_local_steve")],
+        &[],
+    );
+    assert_eq!(st, 200);
+    assert!(wav_bytes.starts_with(b"RIFF"));
+    let decoded_wav = decode_wav(&wav_bytes, 2).unwrap();
+    assert!(decoded_wav.channel(0).iter().any(|&s| s.abs() > 0.05));
+
+    // Export QOA and verify valid qoaf + decoded audio
+    let (st, qoa_exp) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{pid}/export"),
+        "user_local_steve",
+        Some(json!({ "format": "qoa" })),
+    );
+    assert_eq!(st, 200);
+    let qoa_url = qoa_exp["url"].as_str().unwrap();
+    let (st, _, qoa_bytes) = http_req(
+        addr,
+        "GET",
+        qoa_url,
+        &[("x-dev-user-id", "user_local_steve")],
+        &[],
+    );
+    assert_eq!(st, 200);
+    assert!(qoa_bytes.starts_with(b"qoaf"));
+    let decoded_qoa = qoa::decode_qoa(&qoa_bytes).unwrap();
+    assert!(decoded_qoa.channels[0].iter().any(|&s| s.abs() > 0.05));
+}
+
+#[test]
+fn coop_coep_headers_present_on_app_and_api_routes() {
+    let dir = TempDir::new("headers");
+    let srv = RunningServer::start_local("127.0.0.1:0", &dir.path).unwrap();
+    let addr = srv.addr();
+
+    for path in ["/", "/api/v1/auth/me", "/studio-bridge.js"] {
+        let (st, hdrs, _) = http_req(addr, "GET", path, &[("x-dev-user-id", "user_local_steve")], &[]);
+        assert_eq!(st, 200, "path {path} returned {st}");
+        assert_eq!(
+            hdrs.get("cross-origin-opener-policy").map(String::as_str),
+            Some("same-origin")
+        );
+        assert_eq!(
+            hdrs.get("cross-origin-embedder-policy").map(String::as_str),
+            Some("require-corp")
+        );
+    }
+}

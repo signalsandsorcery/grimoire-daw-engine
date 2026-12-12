@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/grimoire-core", "crates/grimoire-rpc", "crates/grimoire-tapestry-bridge", "crates/grimoire-web", "crates/familiar-gain-wasm"]
+members = ["crates/grimoire-core", "crates/grimoire-rpc", "crates/grimoire-tapestry-bridge", "crates/grimoire-web", "crates/familiar-gain-wasm", "crates/grimoire-saas-server"]
 
 [workspace.package]
 version = "0.1.0"

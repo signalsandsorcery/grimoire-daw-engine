@@ -1,0 +1,29 @@
+[package]
+name = "grimoire-saas-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Local-first pure-Rust Studio SaaS persistence, CAS media, and headless render server."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "grimoire-saas-server"
+path = "src/main.rs"
+
+[dependencies]
+cantrips = { path = "../../../cantrips-audio-dsp/crates/cantrips" }
+familiar-wasm-abi = { path = "../../../familiar-plugin-sdk/crates/familiar-wasm-abi" }
+grimoire-core = { path = "../grimoire-core" }
+grimoire-rpc = { path = "../grimoire-rpc" }
+grimoire-web = { path = "../grimoire-web" }
+scriptorium-codec = { path = "../../../scriptorium-audio-media/crates/scriptorium-codec" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+summoner-web = { path = "../../../summoner-plugin-host/crates/summoner-web" }
+tapestry-store = { path = "../../../tapestry-session-model/crates/tapestry-store", features = ["real-io", "serde"] }

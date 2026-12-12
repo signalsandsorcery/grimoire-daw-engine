@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Signals &amp; Sorcery Studio — Web SaaS</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="row">
+      <span class="brand">Signals &amp; Sorcery Studio (Web SaaS)</span>
+      <span id="authBadge" class="badge">Auth: Clerk-compatible local</span>
+      <span id="saveStatusBadge" class="badge ok">Ready</span>
+    </div>
+    <div class="row">
+      <label>User:
+        <select id="personaSelect">
+          <option value="user_local_steve">user_local_steve</option>
+          <option value="user_local_guest">user_local_guest</option>
+        </select>
+      </label>
+      <label>Project:
+        <select id="projectSelect"></select>
+      </label>
+      <input id="newProjectTitle" type="text" placeholder="New project title" value="Studio SaaS Song">
+      <button id="createProjectBtn">New Project</button>
+      <button id="saveProjectBtn" class="secondary">Save Commit</button>
+      <button id="exportWavBtn" class="secondary">Export WAV</button>
+    </div>
+  </header>
+
+  <section class="toolbar">
+    <button id="playBtn">Play</button>
+    <button id="stopBtn" class="stop">Stop</button>
+    <label>BPM <input id="bpmInput" type="number" value="120" min="40" max="240" style="width:66px"></label>
+    <span id="transportReadout" class="badge">1.1 @ 120.0 BPM</span>
+    <meter id="peakMeter" min="0" max="1" value="0"></meter>
+    <span id="dbReadout" class="badge">-100.0 dBFS</span>
+    <button id="midiBtn" class="secondary">WebMIDI</button>
+    <button id="c4Btn" class="secondary">Hold C4</button>
+    <button id="recArmBtn" class="secondary">Arm Mic</button>
+    <button id="recCommitBtn" class="secondary">Commit Take</button>
+    <button id="loadPluginWasmBtn" class="secondary">Load External WASM</button>
+  </section>
+
+  <main class="workspace">
+    <section class="card">
+      <h2>Row 1A · Scenes Launcher</h2>
+      <div class="row">
+        <input id="sceneNameInput" type="text" placeholder="Scene name" value="Chorus">
+        <button id="createSceneBtn">Create Scene</button>
+      </div>
+      <div id="sceneList" class="row"></div>
+    </section>
+
+    <section class="card">
+      <h2>Row 1B · Master Cantrips FX &amp; Plugin Chooser</h2>
+      <div class="row">
+        <label>EQ Cutoff <input id="eqSlider" type="range" min="200" max="12000" step="100" value="6000"> <span id="eqVal">6000 Hz</span></label>
+        <label>Delay Mix <input id="delaySlider" type="range" min="0" max="1" step="0.05" value="0.25"> <span id="delayVal">0.25</span></label>
+      </div>
+      <div class="row">
+        <label>Track 1 Plugin:
+          <select id="pluginSelect">
+            <option value="familiar:gain">familiar:gain</option>
+            <option value="wam2:dexed">wam2:dexed</option>
+            <option value="vst3:surge-xt">vst3:surge-xt (fallback)</option>
+            <option value="vst3:native-only">vst3:native-only</option>
+          </select>
+        </label>
+        <button id="choosePluginBtn" class="secondary">Choose Plugin</button>
+      </div>
+    </section>
+
+    <section class="card span-2">
+      <h2>Row 1C · Multi-Track Mixer (Generate · Freeze / Unfreeze · Mute / Solo)</h2>
+      <div class="row">
+        <input id="trackNameInput" type="text" placeholder="Track name" value="Synth Lead">
+        <input id="trackHzInput" type="number" value="330" min="40" max="2000" style="width:78px">
+        <button id="genTrackBtn">Generate Track</button>
+      </div>
+      <div id="trackList" class="track-list"></div>
+    </section>
+
+    <section class="card">
+      <h2>Row 2A · Arrangement Waveform &amp; Audio Blob CAS</h2>
+      <div class="row">
+        <button id="setupTimelineBtn" class="secondary">Setup 2-Bar Timeline</button>
+        <input id="audioUploadInput" type="file" accept=".wav,.qoa">
+      </div>
+      <canvas id="waveformCanvas" width="600" height="90"></canvas>
+    </section>
+
+    <section class="card">
+      <h2>Row 2B · Tapestry Revisions &amp; Activity Log</h2>
+      <div id="revisionList" class="rev-list" style="margin-bottom:10px"></div>
+      <pre id="log">Initializing Studio SaaS session...</pre>
+    </section>
+  </main>
+
+  <script type="module" src="/studio-app.js"></script>
+</body>
+</html>

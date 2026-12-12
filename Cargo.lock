@@ -111,6 +111,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "grimoire-saas-server"
+version = "0.1.0"
+dependencies = [
+ "cantrips",
+ "familiar-wasm-abi",
+ "grimoire-core",
+ "grimoire-rpc",
+ "grimoire-web",
+ "scriptorium-codec",
+ "serde",
+ "serde_json",
+ "sha2",
+ "summoner-web",
+ "tapestry-store",
+]
+
+[[package]]
 name = "grimoire-tapestry-bridge"
 version = "0.1.0"
 dependencies = [
@@ -329,6 +346,8 @@ name = "tapestry-store"
 version = "0.1.0"
 dependencies = [
  "rustix",
+ "serde",
+ "serde_json",
  "sha2",
  "unicode-normalization",
  "windows-sys 0.60.2",
