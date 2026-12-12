@@ -7,8 +7,11 @@
 #![deny(clippy::print_stderr, clippy::print_stdout)]
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+pub mod studio;
 
 use cantrips::biquad::{Biquad, BiquadConfig, BiquadMode};
 use cantrips::delay::{DelayConfig, StereoDelay};
@@ -26,6 +29,8 @@ use leyline::{
 use summoner_web::{LoadResolution, WebPluginHost, WebPluginSource};
 use tapestry_opfs::{OpfsSlabIo, OpfsSlabPool};
 use tapestry_store::{AppInfo, FilePath, OpenOptions, Store};
+
+use self::studio::{StudioRpcModule, StudioSession};
 
 const MAX_RENDER_FRAMES: usize = 4_096;
 const DELAY_MAX_SAMPLES: usize = 4_800;
@@ -279,6 +284,7 @@ impl Node for StudioNode {
 /// `Cantrips`, `Familiar`, `SummonerWeb`, and `Tapestry` OPFS persistence.
 pub struct WebEngine {
     rpc: RpcAdapter<NullPluginHost>,
+    studio: Rc<RefCell<StudioSession>>,
     _graph_control: Control<StudioNode>,
     graph_audio: Audio<StudioNode>,
     params: Arc<StudioParams>,
@@ -387,8 +393,13 @@ impl WebEngine {
             },
         );
 
+        let studio = Rc::new(RefCell::new(StudioSession::new(rate)));
+        let mut rpc = RpcAdapter::new(core);
+        rpc.register_module(Box::new(StudioRpcModule::new(Rc::clone(&studio))));
+
         Self {
-            rpc: RpcAdapter::new(core),
+            rpc,
+            studio,
             _graph_control: graph_control,
             graph_audio,
             params,
@@ -549,6 +560,11 @@ impl WebEngine {
     /// Returns the peak linear amplitude of the last rendered block.
     pub fn last_peak(&self) -> f32 {
         self.last_peak
+    }
+
+    /// Accesses the shared [`StudioSession`] (tracks, scenes, freeze/unfreeze, plugins).
+    pub fn studio(&self) -> &Rc<RefCell<StudioSession>> {
+        &self.studio
     }
 }
 

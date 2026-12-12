@@ -46,6 +46,19 @@
 
   <div class="card">
     <div class="row">
+      <button id="genTrackBtn" class="secondary">Generate Track</button>
+      <button id="createSceneBtn" class="secondary">Create &amp; Launch Scene</button>
+      <button id="freezeBtn" class="secondary">Freeze Track 1</button>
+      <button id="unfreezeBtn" class="secondary">Unfreeze Track 1</button>
+      <select id="pluginSelect">
+        <option value="familiar:gain">familiar:gain</option>
+        <option value="wam2:dexed">wam2:dexed</option>
+        <option value="vst3:surge-xt">vst3:surge-xt (fallback)</option>
+        <option value="vst3:native-only">vst3:native-only</option>
+      </select>
+      <button id="choosePluginBtn" class="secondary">Choose Plugin</button>
+    </div>
+    <div class="row">
       <button id="loadFamiliarBtn" class="secondary">Load familiar:gain</button>
       <button id="loadVstBtn" class="secondary">Load vst3:native-only</button>
       <button id="saveSnapBtn">Save OPFS Snapshot</button>

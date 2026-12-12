@@ -251,3 +251,158 @@ fn web_c_abi_exports_end_to_end_roundtrip() {
 
     assert_eq!(grimoire_stop(), 0);
 }
+
+#[test]
+fn web_studio_generate_tracks_and_64_track_mix_saturation() {
+    let eng = WebEngine::new(48_000);
+    {
+        let mut s = eng.studio().borrow_mut();
+        for i in 2..=64 {
+            let id = s
+                .generate_track(
+                    &format!("Track {i}"),
+                    110.0 + (i as f32 * 7.5),
+                    "familiar:gain",
+                )
+                .expect("track generates");
+            assert_eq!(id, i);
+        }
+        assert_eq!(s.tracks.len(), 64);
+
+        let mut mix = [0.0f32; 256];
+        s.render_tracks(&mut mix);
+        assert!(mix.iter().all(|&x| x.is_finite()));
+        assert!(mix.iter().any(|&x| x.abs() > 0.5));
+    }
+}
+
+#[test]
+fn web_studio_create_and_launch_scenes_isolates_active_tracks() {
+    let mut eng = WebEngine::new(48_000);
+    let rpc = |eng: &mut WebEngine, req: &str| {
+        std::str::from_utf8(eng.handle_rpc(req))
+            .unwrap()
+            .to_owned()
+    };
+
+    let t2 = rpc(
+        &mut eng,
+        r#"{"jsonrpc":"2.0","id":1,"method":"studio.track.generate","params":{"name":"Bass","toneHz":110,"pluginId":"familiar:gain"}}"#,
+    );
+    assert!(t2.contains("\"trackId\":2"));
+
+    let t3 = rpc(
+        &mut eng,
+        r#"{"jsonrpc":"2.0","id":2,"method":"studio.track.generate","params":{"name":"Lead","toneHz":440,"pluginId":"wam2:dexed"}}"#,
+    );
+    assert!(t3.contains("\"trackId\":3"));
+
+    let s1 = rpc(
+        &mut eng,
+        r#"{"jsonrpc":"2.0","id":3,"method":"studio.scene.create","params":{"name":"Intro","tracks":[1]}}"#,
+    );
+    assert!(s1.contains("\"sceneId\":1"));
+
+    let s2 = rpc(
+        &mut eng,
+        r#"{"jsonrpc":"2.0","id":4,"method":"studio.scene.create","params":{"name":"Drop","tracks":[2,3]}}"#,
+    );
+    assert!(s2.contains("\"sceneId\":2"));
+
+    let launch1 = rpc(
+        &mut eng,
+        r#"{"jsonrpc":"2.0","id":5,"method":"studio.scene.launch","params":{"sceneId":1}}"#,
+    );
+    assert!(launch1.contains("\"launched\":true"));
+    {
+        let s = eng.studio().borrow();
+        assert!(!s.tracks[0].muted);
+        assert!(s.tracks[1].muted);
+        assert!(s.tracks[2].muted);
+    }
+
+    let launch2 = rpc(
+        &mut eng,
+        r#"{"jsonrpc":"2.0","id":6,"method":"studio.scene.launch","params":{"sceneId":2}}"#,
+    );
+    assert!(launch2.contains("\"launched\":true"));
+    {
+        let s = eng.studio().borrow();
+        assert!(s.tracks[0].muted);
+        assert!(!s.tracks[1].muted);
+        assert!(!s.tracks[2].muted);
+    }
+}
+
+#[test]
+fn web_studio_freeze_and_unfreeze_preserves_plugin_and_audio() {
+    let mut eng = WebEngine::new(48_000);
+    let rpc = |eng: &mut WebEngine, req: &str| {
+        std::str::from_utf8(eng.handle_rpc(req))
+            .unwrap()
+            .to_owned()
+    };
+
+    // Choose wam2:dexed on Track 1, freeze 1024 frames, render frozen, unfreeze, verify hosted & non-silent
+    let chosen = rpc(
+        &mut eng,
+        r#"{"jsonrpc":"2.0","id":1,"method":"studio.track.choose_plugin","params":{"trackId":1,"pluginId":"wam2:dexed"}}"#,
+    );
+    assert!(chosen.contains("wam2:dexed"));
+
+    let frozen = rpc(
+        &mut eng,
+        r#"{"jsonrpc":"2.0","id":2,"method":"studio.track.freeze","params":{"trackId":1,"frames":1024}}"#,
+    );
+    assert!(frozen.contains("\"frozen\":true"));
+    {
+        let mut s = eng.studio().borrow_mut();
+        assert!(s.tracks[0].frozen);
+        let mut out = [0.0f32; 256];
+        s.render_tracks(&mut out);
+        assert!(out.iter().any(|&x| x.abs() > 0.05));
+    }
+
+    let unfrozen = rpc(
+        &mut eng,
+        r#"{"jsonrpc":"2.0","id":3,"method":"studio.track.unfreeze","params":{"trackId":1}}"#,
+    );
+    assert!(unfrozen.contains("\"frozen\":false"));
+    assert!(unfrozen.contains("wam2:dexed"));
+    {
+        let mut s = eng.studio().borrow_mut();
+        assert!(!s.tracks[0].frozen);
+        assert_eq!(s.tracks[0].plugin_id, "wam2:dexed");
+        let mut out = [0.0f32; 256];
+        s.render_tracks(&mut out);
+        assert!(
+            out.iter().any(|&x| x.abs() > 0.05),
+            "unfrozen track must remain hosted and non-silent (no #619 silent unfreeze)"
+        );
+    }
+}
+
+#[test]
+fn web_studio_choose_plugin_fallback_and_native_only_refusal() {
+    let mut eng = WebEngine::new(48_000);
+    let rpc = |eng: &mut WebEngine, req: &str| {
+        std::str::from_utf8(eng.handle_rpc(req))
+            .unwrap()
+            .to_owned()
+    };
+
+    // vst3:surge-xt resolves cleanly to its portable WASM fallback surge-xt-wasm
+    let fb = rpc(
+        &mut eng,
+        r#"{"jsonrpc":"2.0","id":1,"method":"studio.track.choose_plugin","params":{"trackId":1,"pluginId":"vst3:surge-xt"}}"#,
+    );
+    assert!(fb.contains("surge-xt-wasm"));
+
+    // vst3:native-only without companion bridge returns -32001 Unsupported without breaking track
+    let err = rpc(
+        &mut eng,
+        r#"{"jsonrpc":"2.0","id":2,"method":"studio.track.choose_plugin","params":{"trackId":1,"pluginId":"vst3:native-only"}}"#,
+    );
+    assert!(err.contains("-32001"));
+    assert_eq!(eng.studio().borrow().tracks[0].plugin_id, "surge-xt-wasm");
+}

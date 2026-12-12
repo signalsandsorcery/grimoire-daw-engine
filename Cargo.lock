@@ -122,6 +122,7 @@ dependencies = [
  "grimoire-rpc",
  "grimoire-tapestry-bridge",
  "leyline",
+ "serde_json",
  "summoner-web",
  "tapestry-opfs",
  "tapestry-store",

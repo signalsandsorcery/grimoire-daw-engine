@@ -11,6 +11,12 @@ const delayVal = document.getElementById("delayVal");
 const loadFamiliarBtn = document.getElementById("loadFamiliarBtn");
 const loadVstBtn = document.getElementById("loadVstBtn");
 const saveSnapBtn = document.getElementById("saveSnapBtn");
+const genTrackBtn = document.getElementById("genTrackBtn");
+const createSceneBtn = document.getElementById("createSceneBtn");
+const freezeBtn = document.getElementById("freezeBtn");
+const unfreezeBtn = document.getElementById("unfreezeBtn");
+const pluginSelect = document.getElementById("pluginSelect");
+const choosePluginBtn = document.getElementById("choosePluginBtn");
 const statusEl = document.getElementById("status");
 const peakMeter = document.getElementById("peakMeter");
 const logEl = document.getElementById("log");
@@ -49,6 +55,8 @@ async function ensureAudio() {
       appendLog("SummonerWeb(" + msg.id + ") -> " + (msg.result === 1 ? "InWorkletWasm" : "Unavailable (graceful fallback)"));
     } else if (msg.type === "snapshot") {
       appendLog("Tapestry OPFS split-tx committed revision " + msg.revision);
+    } else if (msg.type === "rpc") {
+      appendLog("RPC: " + msg.response);
     } else if (msg.type === "error") {
       appendLog("Worklet error: " + msg.message);
     }
@@ -113,3 +121,21 @@ saveSnapBtn.addEventListener("click", async () => {
   await ensureAudio();
   workletNode.port.postMessage({ type: "saveSnapshot" });
 });
+
+let rpcId = 1;
+async function sendRpc(method, params) {
+  await ensureAudio();
+  workletNode.port.postMessage({
+    type: "rpc",
+    json: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method, params }),
+  });
+}
+
+genTrackBtn.addEventListener("click", () => sendRpc("studio.track.generate", { name: "Synth", toneHz: 330, pluginId: "familiar:gain" }));
+createSceneBtn.addEventListener("click", async () => {
+  await sendRpc("studio.scene.create", { name: "Chorus", tracks: [1, 2] });
+  await sendRpc("studio.scene.launch", { sceneId: 1 });
+});
+freezeBtn.addEventListener("click", () => sendRpc("studio.track.freeze", { trackId: 1, frames: 2048 }));
+unfreezeBtn.addEventListener("click", () => sendRpc("studio.track.unfreeze", { trackId: 1 }));
+choosePluginBtn.addEventListener("click", () => sendRpc("studio.track.choose_plugin", { trackId: 1, pluginId: pluginSelect.value }));

@@ -43,6 +43,15 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
       } else if (msg.type === "saveSnapshot") {
         const rev = this.exports.grimoire_save_snapshot();
         this.port.postMessage({ type: "snapshot", revision: String(rev) });
+      } else if (msg.type === "rpc" && msg.json) {
+        const enc = new TextEncoder().encode(msg.json);
+        const ptr = this.exports.grimoire_alloc(enc.length);
+        new Uint8Array(this.mem.buffer, ptr, enc.length).set(enc);
+        const outPtr = this.exports.grimoire_rpc(ptr, enc.length);
+        const outLen = this.exports.grimoire_rpc_out_len();
+        const resp = new TextDecoder().decode(new Uint8Array(this.mem.buffer, outPtr, outLen));
+        this.exports.grimoire_dealloc(ptr, enc.length);
+        this.port.postMessage({ type: "rpc", response: resp });
       }
     };
   }
