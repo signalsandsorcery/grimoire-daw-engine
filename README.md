@@ -32,7 +32,7 @@ The repository pins its Rust toolchain in [rust-toolchain.toml](rust-toolchain.t
 | Media, sessions and timelines | [Scriptorium](https://github.com/signalsandsorcery/scriptorium-audio-media), [Tapestry](https://github.com/signalsandsorcery/tapestry-session-model), [Procession](https://github.com/signalsandsorcery/procession-timeline-engine) |
 | Extensions and controls | [Familiar](https://github.com/signalsandsorcery/familiar-plugin-sdk), [Glyphwork](https://github.com/signalsandsorcery/glyphwork-audio-ui) |
 
-For the desktop DAW, see [Studio source](https://github.com/signalsandsorcery/studio) and [Studio installers](https://signalsandsorcery.com/downloads/). For interactive playback, see [Minstrel](https://github.com/signalsandsorcery/minstrel-audio-player) and the [interactive music contract](https://github.com/signalsandsorcery/sas-interactive-contract).
+For the desktop DAW, see [Studio source](https://github.com/signalsandsorcery/studio) and [Studio installers](https://signalsandsorcery.com/downloads/). For interactive playback, see [Minstrel](https://github.com/signalsandsorcery/minstrel-audio-player) and the [interactive music contract](https://github.com/signalsandsorcery/runepact-contract).
 
 ## License
 
