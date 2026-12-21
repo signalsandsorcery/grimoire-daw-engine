@@ -1,0 +1,22 @@
+[package]
+name = "grimoire-web-sampler"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+publish = false
+license = "MIT"
+
+# A leaf WASM build for clients that do not ship the full DAW engine.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cantrips = { path = "../../../../cantrips-audio-dsp/crates/cantrips" }
+scriptorium-codec = { path = "../../../../scriptorium-audio-media/crates/scriptorium-codec" }
+
+[profile.release]
+lto = true
+panic = "abort"
+opt-level = 3
