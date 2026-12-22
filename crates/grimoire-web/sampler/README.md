@@ -4,17 +4,20 @@ A small independent WASM target for the browser host. Scriptorium decodes the au
 
 ## Build and check
 
-Check out the three repositories as siblings. This adapter was verified with Cantrips `fc1ed5158f289e590e447181431116e0b6b8ed69` and [Scriptorium d74e510](https://github.com/signalsandsorcery/scriptorium-audio-media/commit/d74e510dd718389f8c87b694ec96a68b8d2f8448). The adapter also uses grimoire-core and grimoire-rpc in this repository, including the pinned Orrery dependency. The path dependencies use the local checkouts.
+Check out grimoire-daw-engine, [cantrips-audio-dsp](https://github.com/signalsandsorcery/cantrips-audio-dsp) and [scriptorium-audio-media](https://github.com/signalsandsorcery/scriptorium-audio-media) as siblings, each at its current main. The adapter also uses grimoire-core and grimoire-rpc in this repository, including the pinned Orrery dependency. The path dependencies use the local checkouts.
 
 ```sh
 cd grimoire-daw-engine/crates/grimoire-web/sampler
 rustup target add wasm32-unknown-unknown
 cargo test --locked
-cargo build --release --locked --target wasm32-unknown-unknown
+RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$(cd ../../../.. && pwd)=/src" \
+  cargo build --release --locked --target wasm32-unknown-unknown
 node --test sampler.test.mjs synth.test.mjs transport.test.mjs
 node transport-bench.mjs
 node transport-bench.mjs --dense
 ```
+
+The remapping keeps your folder names out of the file. Without it, panic messages carry the full path of every source file.
 
 Serve `worklet.js` and `target/wasm32-unknown-unknown/release/grimoire_web_sampler.wasm` from the same secure origin as the app. Use the MIME type `application/wasm`.
 
