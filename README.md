@@ -6,6 +6,8 @@
 
 **The headless Rust DAW engine prototype for Signals & Sorcery.** Start here to see how the audio components fit together, and follow the source for the implementation available today.
 
+Part of [Signals & Sorcery](https://signalsandsorcery.com/), a platform for creating and playing interactive music. Grimoire is the engine prototype that assembles its open-source audio components, and a separate UI can drive it over JSON-RPC.
+
 [Engine guide](https://signalsandsorcery.com/components/grimoire-daw-engine/) · [Component catalog](https://signalsandsorcery.com/components/) · [Build an audio app](https://signalsandsorcery.com/build-audio-apps/) · [Studio](https://github.com/signalsandsorcery/studio)
 
 ## Start with the source
