@@ -15,6 +15,27 @@ fn ticks(beats: f64) -> Option<u64> {
         .then(|| (beats * TICKS as f64).round() as u64)
 }
 
+/// Recover the loop in quarter notes from clip bounds at the recorded tempo.
+/// Trailing rests survive tempo edits. The last onset is relative to the clip,
+/// and must precede the end on the transport tick grid. Releases may cross it.
+/// Invalid bounds return zero so [`ClipTransport::prepare`] infers whole bars.
+pub fn clip_loop_beats(
+    start_seconds: f64,
+    end_seconds: f64,
+    recorded_bpm: f64,
+    last_onset: f64,
+) -> f64 {
+    let beats = (end_seconds - start_seconds) * recorded_bpm / 60.;
+    if recorded_bpm > 0.
+        && let (Some(last), Some(end)) = (ticks(last_onset), ticks(beats))
+        && last < end
+    {
+        beats
+    } else {
+        0.
+    }
+}
+
 /// One MIDI gate, with both endpoints on the absolute sample clock.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gate {

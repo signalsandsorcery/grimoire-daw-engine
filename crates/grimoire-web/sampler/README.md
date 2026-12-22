@@ -37,6 +37,13 @@ The Web host supplies a whole clip to each AudioWorklet. The shared Rust
 integer sample frames. Web Audio supplies `currentFrame` for each 128-frame block.
 The host never has to refill a lookahead queue for a repeating clip.
 
+For clips stored with second-based bounds, call the optional control export
+`transport_clip_beats(startSeconds, endSeconds, recordedBpm, lastOnsetBeat)`.
+Pass the largest clip-relative attack position in quarter notes. The result
+is the plan's `loopBeats` at any playback tempo. Missing or invalid bounds and
+attacks that round onto the end use zero to infer whole bars. The function
+needs no audio device and leaves active and pending plans untouched.
+
 1. Wait for `{type: 'ready', transport: 1}`. Send one `plan` message per changed
    voice with a new revision, BPM, quarter notes per bar, loop length in quarter
    notes and a list of gates. Use a positive loop length for trailing rests or

@@ -118,6 +118,11 @@ fn frame_ok(frame: f64) -> bool {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn transport_clip_beats(start: f64, end: f64, recorded_bpm: f64, last: f64) -> f64 {
+    grimoire_core::transport::clip_loop_beats(start, end, recorded_bpm, last)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn transport_position(rate: u32, bpm: f64, beat: f64, elapsed: f64) -> f64 {
     if rate == 0 || !(1.0..=1000.0).contains(&bpm) || !beat.is_finite() || !elapsed.is_finite() {
         return 0.;
@@ -235,6 +240,46 @@ mod tests {
             true
         }));
         notes
+    }
+
+    #[test]
+    fn clip_bounds_use_recording_tempo_and_retain_trailing_rests() {
+        let beats = transport_clip_beats(2., 5.5, 120., 0.);
+        assert_eq!(beats, 7.);
+        let mut plan = ClipTransport::new(48_000, 1);
+        assert!(plan.prepare(90., 3.5, beats));
+        assert!(plan.note(60, 1., 0., 1.));
+        assert!(plan.start(0, 0., false));
+        let notes = collect(&mut plan, 0, 224_001);
+        assert_eq!(notes.len(), 2);
+        assert_eq!((notes[0].start, notes[1].start), (0, 224_000));
+    }
+
+    #[test]
+    fn invalid_or_rounded_outside_bounds_infer_whole_bars() {
+        for (start, end, bpm, last) in [
+            (0., 2., 120., 4.),
+            (0., 2., 120., 5.),
+            (0., 2., 120., 4. - 1e-10),
+            (0., 0., 120., 0.),
+            (1., 0., -120., 0.),
+            (0., f64::INFINITY, 120., 0.),
+            (0., 2., f64::NAN, 0.),
+            (0., 2., 120., f64::NAN),
+            (0., 1_000_001., 60., 0.),
+        ] {
+            assert_eq!(transport_clip_beats(start, end, bpm, last), 0.);
+        }
+        // A late onset that rounds onto the end would otherwise reject the
+        // entire plan. The fallback still plays it and wraps after two bars.
+        let last = 4. - 1e-10;
+        let mut plan = ClipTransport::new(48_000, 1);
+        assert!(plan.prepare(120., 4., transport_clip_beats(0., 2., 120., last)));
+        assert!(plan.note(60, 1., last, 0.25));
+        assert!(plan.start(0, 0., false));
+        let notes = collect(&mut plan, 0, 288_001);
+        assert_eq!(notes.len(), 2);
+        assert_eq!((notes[0].start, notes[1].start), (96_000, 288_000));
     }
 
     #[test]

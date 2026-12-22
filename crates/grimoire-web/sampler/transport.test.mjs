@@ -67,6 +67,17 @@ function verify(api, from, frames, expected) {
 }
 
 for (const rate of [44100, 48000]) {
+  test(`clip rests survive a tempo edit without shifting the next hit at ${rate} Hz`, () => {
+    const api = impulseSampler(rate);
+    const beats = api.transport_clip_beats(2, 5.5, 120, 0);
+    assert.equal(beats, 7);
+    assert.equal(api.transport_plan(90, 3.5, beats), 1);
+    assert.equal(api.transport_note(60, 1, 0, 0.0625), 1);
+    assert.equal(api.transport_start(0, 0), 1);
+    const wrap = rate * 14 / 3;
+    verify(api, 0, wrap + quantum, [0, wrap]);
+  });
+
   test(`drum onsets across render boundaries and loop wrap at ${rate} Hz`, () => {
     const api = impulseSampler(rate);
     const offsets = [0, 1, 63, 127, 128, 129];
