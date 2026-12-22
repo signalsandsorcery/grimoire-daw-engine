@@ -1,0 +1,32 @@
+# Everything grimoire_web_sampler.wasm exports, one name per line: the functions a client may call, and `memory`.
+#
+# CI builds the file and compares its exports with this list. A name here that the file does not export fails the
+# build, and so does an export that is not listed here. Add a name in the change that adds the function, and remove
+# one only in a change that says which clients it breaks.
+
+add_zone
+init
+input
+memory
+note_off
+note_on
+render
+reset
+rpc_dispatch
+rpc_input
+rpc_length
+synth_init
+synth_render
+synth_reset
+synth_schedule
+transport_clear
+transport_clip_beats
+transport_finalize
+transport_init
+transport_late_frames
+transport_note
+transport_plan
+transport_position
+transport_process
+transport_start
+transport_tempo

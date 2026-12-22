@@ -383,19 +383,22 @@ impl StudioSession {
         let millibpm = (bpm.clamp(20.0, 300.0) * 1000.0).round() as u32;
         let length_ticks = i64::from(bars) * 4 * PPQ;
         let map = Arc::new(TestMap::new(rate, millibpm));
-        let total_frames = ((f64::from(bars) * 4.0 * 60.0 / bpm.clamp(20.0, 300.0)) * f64::from(rate))
-            .round() as u64;
+        let total_frames = ((f64::from(bars) * 4.0 * 60.0 / bpm.clamp(20.0, 300.0))
+            * f64::from(rate))
+        .round() as u64;
 
         let timeline = Timeline {
-            lanes: vec![Lane::new(LaneId(1), LaneKind::Audio).with_region(Region::new(
-                RegionId(1),
-                0,
-                length_ticks,
-                Source::Audio {
-                    id: AudioId(1),
-                    window: Window::at(0),
-                },
-            ))],
+            lanes: vec![
+                Lane::new(LaneId(1), LaneKind::Audio).with_region(Region::new(
+                    RegionId(1),
+                    0,
+                    length_ticks,
+                    Source::Audio {
+                        id: AudioId(1),
+                        window: Window::at(0),
+                    },
+                )),
+            ],
             sources: vec![AudioSource {
                 id: AudioId(1),
                 frames: total_frames.max(1),
@@ -419,16 +422,18 @@ impl StudioSession {
         let mut plan = Plan::with_capacity(256);
         loop {
             plan.clear();
-            let compiled = seq
-                .compile(total_frames + 1024, &mut plan)
-                .map_err(|e| CoreError::Unsupported {
+            let compiled = seq.compile(total_frames + 1024, &mut plan).map_err(|e| {
+                CoreError::Unsupported {
                     reason: format!("procession compile error: {e:?}"),
-                })?;
+                }
+            })?;
             for &ev in plan.events() {
-                self.proc_player.push(ev).map_err(|_| CoreError::QueueFull {
-                    kind: "procession_events",
-                    capacity: 256,
-                })?;
+                self.proc_player
+                    .push(ev)
+                    .map_err(|_| CoreError::QueueFull {
+                        kind: "procession_events",
+                        capacity: 256,
+                    })?;
             }
             if compiled.complete {
                 break;
@@ -476,7 +481,10 @@ impl StudioSession {
         if !self.record_armed {
             return;
         }
-        let avail = self.recorded_pcm.capacity().saturating_sub(self.recorded_pcm.len());
+        let avail = self
+            .recorded_pcm
+            .capacity()
+            .saturating_sub(self.recorded_pcm.len());
         let count = samples.len().min(avail);
         self.recorded_pcm.extend_from_slice(&samples[..count]);
     }
@@ -535,10 +543,13 @@ impl StudioSession {
         if self.timeline.enabled {
             self.proc_events.clear();
             let proc_events = &mut self.proc_events;
-            self.proc_player
-                .render(self.timeline.frame_cursor, out.len() as u32, &mut |off, ev| {
+            self.proc_player.render(
+                self.timeline.frame_cursor,
+                out.len() as u32,
+                &mut |off, ev| {
                     proc_events.push((off, ev.body));
-                });
+                },
+            );
             let mut ev_idx = 0usize;
             for i in 0..out.len() {
                 while ev_idx < self.proc_events.len() && self.proc_events[ev_idx].0 <= i as u32 {
@@ -678,7 +689,10 @@ impl MethodModule for StudioRpcModule {
             }
             "midi.note_on" => {
                 let key = params.get("key").and_then(Value::as_u64).unwrap_or(60) as u8;
-                let velocity = params.get("velocity").and_then(Value::as_u64).unwrap_or(100) as u8;
+                let velocity = params
+                    .get("velocity")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(100) as u8;
                 s.note_on(key, velocity);
                 Ok(json!({ "key": key, "velocity": velocity, "voices": s.midi_voices.len() }))
             }

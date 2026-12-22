@@ -23,10 +23,8 @@ struct TempDir {
 impl TempDir {
     fn new(label: &str) -> Self {
         let id = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "grimoire-saas-{label}-{}-{id}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("grimoire-saas-{label}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create temp test dir");
         Self { path }
@@ -267,7 +265,10 @@ fn tapestry_atomic_commits_409_conflict_and_revision_restore() {
     assert_eq!(st, 200);
     let gen_d = restored["generation"].as_u64().unwrap();
     assert!(gen_d > gen_c);
-    assert_eq!(restored["detail"]["project"]["bpm"].as_f64().unwrap(), 135.0);
+    assert_eq!(
+        restored["detail"]["project"]["bpm"].as_f64().unwrap(),
+        135.0
+    );
 }
 
 #[test]
@@ -309,7 +310,9 @@ fn server_crash_and_restart_persists_users_projects_and_blobs() {
             "POST",
             &format!("/api/v1/projects/{pid}/tools/execute"),
             "user_local_steve",
-            Some(json!({ "method": "generate_track", "params": { "name": "Bass", "toneHz": 110.0 } })),
+            Some(
+                json!({ "method": "generate_track", "params": { "name": "Bass", "toneHz": 110.0 } }),
+            ),
         );
         assert_eq!(st, 200);
         saved_gen = tool_res["generation"].as_u64().unwrap();
@@ -323,7 +326,10 @@ fn server_crash_and_restart_persists_users_projects_and_blobs() {
     assert_eq!(st, 200);
     assert_eq!(list["projects"].as_array().unwrap().len(), 1);
     assert_eq!(list["projects"][0]["title"], "Persisted Project");
-    assert_eq!(list["projects"][0]["current_generation"].as_u64().unwrap(), saved_gen);
+    assert_eq!(
+        list["projects"][0]["current_generation"].as_u64().unwrap(),
+        saved_gen
+    );
 
     let (st, detail) = json_req(
         addr2,
@@ -389,7 +395,10 @@ fn cas_blob_sha256_verification_dedup_range_206_and_peaks() {
     );
     assert_eq!(st, 200);
     assert_eq!(
-        hdrs.get("content-length").unwrap().parse::<usize>().unwrap(),
+        hdrs.get("content-length")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap(),
         qoa_bytes.len()
     );
 
@@ -470,7 +479,9 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         "POST",
         &format!("/api/v1/projects/{pid}/tools/execute"),
         "user_local_steve",
-        Some(json!({ "method": "choose_plugin", "params": { "trackId": 1, "pluginId": "vst3:surge-xt" } })),
+        Some(
+            json!({ "method": "choose_plugin", "params": { "trackId": 1, "pluginId": "vst3:surge-xt" } }),
+        ),
     );
     assert_eq!(st, 200);
     assert_eq!(chosen["result"]["pluginId"], "surge-xt-wasm");
@@ -548,7 +559,13 @@ fn coop_coep_headers_present_on_app_and_api_routes() {
     let addr = srv.addr();
 
     for path in ["/", "/api/v1/auth/me", "/studio-bridge.js"] {
-        let (st, hdrs, _) = http_req(addr, "GET", path, &[("x-dev-user-id", "user_local_steve")], &[]);
+        let (st, hdrs, _) = http_req(
+            addr,
+            "GET",
+            path,
+            &[("x-dev-user-id", "user_local_steve")],
+            &[],
+        );
         assert_eq!(st, 200, "path {path} returned {st}");
         assert_eq!(
             hdrs.get("cross-origin-opener-policy").map(String::as_str),

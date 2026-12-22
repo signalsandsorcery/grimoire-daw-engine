@@ -75,7 +75,11 @@ impl RunningServer {
 
     /// Starts with default [`LocalDevAuthProvider`].
     pub fn start_local(bind_addr: &str, data_dir: &Path) -> Result<Self, String> {
-        Self::start(bind_addr, data_dir, Arc::new(LocalDevAuthProvider::default()))
+        Self::start(
+            bind_addr,
+            data_dir,
+            Arc::new(LocalDevAuthProvider::default()),
+        )
     }
 
     /// Returns the bound local socket address.

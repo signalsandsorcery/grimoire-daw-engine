@@ -747,7 +747,10 @@ mod tests {
         // Schedule B: 512-frame Desktop blocks, 16-unit pump
         let (pcm_b, events_b) = run_schedule(512, 16);
 
-        assert_eq!(pcm_a, pcm_b, "PCM must be bit-identical across host schedules");
+        assert_eq!(
+            pcm_a, pcm_b,
+            "PCM must be bit-identical across host schedules"
+        );
         assert_eq!(
             events_a, events_b,
             "event ordering must be identical across host schedules"
@@ -804,7 +807,10 @@ mod tests {
         let TxStatus::Accepted { tx_id, .. } = tx else {
             panic!("expected Accepted");
         };
-        assert!(matches!(core.tx_status(tx_id), Some(TxStatus::Accepted { .. })));
+        assert!(matches!(
+            core.tx_status(tx_id),
+            Some(TxStatus::Accepted { .. })
+        ));
 
         core.ack_commit(tx_id, CommitAck::Committed { revision: 2 })
             .unwrap();
@@ -951,7 +957,10 @@ mod tests {
 
         assert_eq!(rev_a, 25);
         assert_eq!(rev_a, rev_b);
-        assert_eq!(pcm_a, pcm_b, "burst PCM must be bit-identical across schedules");
+        assert_eq!(
+            pcm_a, pcm_b,
+            "burst PCM must be bit-identical across schedules"
+        );
 
         let transport_a: Vec<_> = events_a
             .iter()
@@ -1039,7 +1048,11 @@ mod tests {
             job_id: 99,
             job_generation: 1,
         }));
-        assert!(!events.iter().any(|e| matches!(e, CoreEvent::JobCompleted { job_id: 99 })));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CoreEvent::JobCompleted { job_id: 99 }))
+        );
     }
 
     #[test]
@@ -1219,7 +1232,7 @@ mod tests {
 
     #[test]
     fn s1027_late_tx_ack_for_closed_project_does_not_mutate_new_project_and_rejects_conflicting_reack()
-    {
+     {
         let mut core = GrimoireCore::new(NullPluginHost, 48_000);
         let wb = WorkBudget {
             max_units: 4,

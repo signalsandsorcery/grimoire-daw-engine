@@ -124,12 +124,11 @@ impl<H: PluginHost> RpcAdapter<H> {
                 "pluginBackend": self.core.plugin_backend_name(),
             })),
             "project.open" => {
-                let handle: StorageHandle = serde_json::from_value(
-                    params.get("handle").cloned().unwrap_or(Value::Null),
-                )
-                .map_err(|e| CoreError::Unsupported {
-                    reason: format!("invalid handle: {e}"),
-                })?;
+                let handle: StorageHandle =
+                    serde_json::from_value(params.get("handle").cloned().unwrap_or(Value::Null))
+                        .map_err(|e| CoreError::Unsupported {
+                            reason: format!("invalid handle: {e}"),
+                        })?;
                 let key = (handle.scheme, handle.id);
                 let pid = if let Some(&existing) = self.handles.get(&key) {
                     existing
@@ -159,9 +158,12 @@ impl<H: PluginHost> RpcAdapter<H> {
                 Ok(json!({ "playing": true, "seq": stamp.seq }))
             }
             "transport.stop" => {
-                let stamp = self
-                    .core
-                    .submit(CoreCommand::Stop { activation_frame: 0 }, budget)?;
+                let stamp = self.core.submit(
+                    CoreCommand::Stop {
+                        activation_frame: 0,
+                    },
+                    budget,
+                )?;
                 Ok(json!({ "playing": false, "seq": stamp.seq }))
             }
             _ => {

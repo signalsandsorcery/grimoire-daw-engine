@@ -5,11 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 publish.workspace = true
+readme = "../../README.md"
+categories = ["multimedia::audio"]
+keywords = ["audio", "daw", "engine", "sans-io"]
 description = "Host-driven, sans-thread DAW engine core: typed commands, opaque storage IDs, bounded cooperative work, and split storage transactions."
 
 [dependencies]
-orrery-time = { git = "https://github.com/signalsandsorcery/orrery-musical-time.git", rev = "bcb4a387671c3c01b27d247794dd94d3bcda75eb" }
+orrery-time = "0.4.0"
 
 [dev-dependencies]
 familiar-wasm-abi = { path = "../../../familiar-plugin-sdk/crates/familiar-wasm-abi" }

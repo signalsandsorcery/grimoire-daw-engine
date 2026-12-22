@@ -1,8 +1,6 @@
 //! Integration test wiring `GrimoireCore` -> `summoner_web::WebPluginHost` -> `familiar_wasm_abi::GainProcessor`.
 
-use familiar_wasm_abi::{
-    FAMILIAR_ABI_V1, FamiliarProcessor, GainProcessor, validate_and_process,
-};
+use familiar_wasm_abi::{FAMILIAR_ABI_V1, FamiliarProcessor, GainProcessor, validate_and_process};
 use grimoire_core::{
     CoreCommand, CoreError, GrimoireCore, PluginFormat, PluginHost, PluginSpec, ProjectId,
     WorkBudget,

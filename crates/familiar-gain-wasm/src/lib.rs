@@ -4,9 +4,7 @@
 
 use std::cell::RefCell;
 
-use familiar_wasm_abi::{
-    FAMILIAR_ABI_V1, FamiliarProcessor, GainProcessor, validate_and_process,
-};
+use familiar_wasm_abi::{FAMILIAR_ABI_V1, FamiliarProcessor, GainProcessor, validate_and_process};
 
 const MAX_FRAMES: usize = 4_096;
 
@@ -44,7 +42,9 @@ pub extern "C" fn familiar_abi_version() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn familiar_prepare(sample_rate: u32, max_frames: u32) {
     PLUGIN.with(|p| {
-        p.borrow_mut().proc.prepare(sample_rate, max_frames as usize);
+        p.borrow_mut()
+            .proc
+            .prepare(sample_rate, max_frames as usize);
     });
 }
 

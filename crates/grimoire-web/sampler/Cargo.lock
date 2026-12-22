@@ -57,7 +57,8 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 [[package]]
 name = "orrery-time"
 version = "0.4.0"
-source = "git+https://github.com/signalsandsorcery/orrery-musical-time.git?rev=bcb4a387671c3c01b27d247794dd94d3bcda75eb#bcb4a387671c3c01b27d247794dd94d3bcda75eb"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "24cfaaa23468b481bff7b0040132e487af51473f7cb91b5470e1032d7656b6e8"
 
 [[package]]
 name = "proc-macro2"

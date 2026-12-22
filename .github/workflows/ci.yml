@@ -1,0 +1,151 @@
+name: ci
+# A pull request runs once: pushes run on main only.
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Sibling repositories at the commits pinned in .github/siblings.txt. A path dependency with no pin fails here.
+      - run: bash .github/siblings.sh checkout
+      # Only this repository's crates: `cargo fmt --all` would also format the siblings.
+      - name: cargo fmt --check, this workspace's crates and the sampler
+        run: |
+          members=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[].name | "-p " + .')
+          cargo fmt --check $members
+          cd crates/grimoire-web/sampler && cargo fmt --check -p grimoire-web-sampler
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash .github/siblings.sh checkout
+      # The server tests open a real project store in the temporary folder, and the store refuses a volume whose
+      # drive-cache flushes are turned off. The Linux runner's own disk is mounted that way, so the tests get a
+      # small ext4 volume with the default mount options instead.
+      - name: A volume the project store accepts (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          echo "the runner's temporary folder is on: $(findmnt -no FSTYPE,OPTIONS -T "${TMPDIR:-/tmp}")"
+          truncate -s 1G "$RUNNER_TEMP/store.img"
+          mkfs.ext4 -q -F "$RUNNER_TEMP/store.img"
+          sudo mkdir -p /mnt/store
+          sudo mount -o loop "$RUNNER_TEMP/store.img" /mnt/store
+          sudo chown "$(id -u):$(id -g)" /mnt/store
+          echo "the tests' temporary folder is on: $(findmnt -no FSTYPE,OPTIONS -T /mnt/store)"
+          echo "TMPDIR=/mnt/store" >> "$GITHUB_ENV"
+      - run: cargo test --workspace --locked --no-fail-fast
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash .github/siblings.sh checkout
+      - run: rustup target add wasm32-unknown-unknown
+      # The two browser modules and everything they depend on.
+      - run: cargo build --locked --target wasm32-unknown-unknown -p grimoire-web -p familiar-gain-wasm
+  # crates/grimoire-web/sampler is its own small workspace: the engine a browser client loads when it does not ship
+  # the full one. This job builds it the way its README says, prints what the file exports and checks that against
+  # exports.txt, so a client can rely on the functions a commit provides.
+  sampler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash .github/siblings.sh checkout
+      - run: rustup target add wasm32-unknown-unknown
+      - name: Test and build the sampler
+        working-directory: crates/grimoire-web/sampler
+        run: |
+          cargo test --locked
+          # Keep folder names out of the file: without this, panic messages carry the full path of every source file.
+          RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$(cd ../../../.. && pwd)=/src" \
+            cargo build --release --locked --target wasm32-unknown-unknown
+      # exports.txt, beside the sampler, lists what a client may call. A name missing from the file fails the job.
+      - name: Exports
+        working-directory: crates/grimoire-web/sampler
+        run: |
+          wasm=target/wasm32-unknown-unknown/release/grimoire_web_sampler.wasm
+          echo "$(wc -c <"$wasm" | tr -d ' ') bytes, sha256 $(sha256sum "$wasm" | cut -d' ' -f1)"
+          node -e '
+            const fs = require("fs");
+            const module = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
+            for (const e of WebAssembly.Module.exports(module)) console.log(e.name);
+          ' "$wasm" | LC_ALL=C sort >"$RUNNER_TEMP/exports"
+          echo "$(wc -l <"$RUNNER_TEMP/exports" | tr -d ' ') exports:"
+          sed 's/^/  /' "$RUNNER_TEMP/exports"
+          grep -v -e '^#' -e '^$' exports.txt | LC_ALL=C sort >"$RUNNER_TEMP/listed"
+          missing=$(LC_ALL=C comm -13 "$RUNNER_TEMP/exports" "$RUNNER_TEMP/listed")
+          unlisted=$(LC_ALL=C comm -23 "$RUNNER_TEMP/exports" "$RUNNER_TEMP/listed")
+          if [ -n "$unlisted" ]; then
+            echo "exported but not in exports.txt (add each name there in the change that adds the function):"
+            echo "$unlisted" | sed 's/^/  /'
+            exit 1
+          fi
+          [ -n "$missing" ] || { echo "every name in exports.txt is exported"; exit 0; }
+          echo "in exports.txt but not exported:"
+          echo "$missing" | sed 's/^/  /'
+          # The transport functions arrive with src/transport.rs. Until that file is here, their absence is a
+          # warning; from then on any missing name fails.
+          if [ ! -f src/transport.rs ] && ! echo "$missing" | grep -q -v '^transport_'; then
+            echo "::warning::$(echo "$missing" | wc -l | tr -d ' ') transport functions are not exported yet: src/transport.rs is not in this commit"
+            exit 0
+          fi
+          exit 1
+      - name: No local folder names in the file
+        working-directory: crates/grimoire-web/sampler
+        run: |
+          wasm=target/wasm32-unknown-unknown/release/grimoire_web_sampler.wasm
+          if grep -a -q -e "$HOME" -e "$GITHUB_WORKSPACE" "$wasm"; then
+            echo "the file carries a local folder name:"
+            grep -a -o -e "$HOME[A-Za-z0-9_./-]*" -e "$GITHUB_WORKSPACE[A-Za-z0-9_./-]*" "$wasm" | sort -u | head -20
+            exit 1
+          fi
+          echo "no local folder name in the file"
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash .github/siblings.sh checkout
+      # Every crate that may be published must package and build from its package. Nothing is uploaded.
+      - name: cargo publish --dry-run, each crate with publish = true
+        run: |
+          crates=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.publish == null) | .name')
+          [ -n "$crates" ] || { echo "no crate in this workspace is publishable"; exit 0; }
+          for crate in $crates; do
+            echo "== $crate"
+            cargo publish --dry-run --locked -p "$crate"
+          done
