@@ -727,7 +727,7 @@ pub unsafe extern "C" fn grimoire_rpc(ptr: *const u8, len: usize) -> *const u8 {
     with_engine(|e| e.handle_rpc(text).as_ptr()).unwrap_or(core::ptr::null())
 }
 
-/// Returns the byte length of the last JSON-RPC response produced by [`grimoire_rpc`].
+/// Returns the byte length of the last JSON-RPC response produced by [`grimoire_rpc()`].
 #[unsafe(no_mangle)]
 pub extern "C" fn grimoire_rpc_out_len() -> usize {
     with_engine(|e| e.rpc_out.len()).unwrap_or(0)

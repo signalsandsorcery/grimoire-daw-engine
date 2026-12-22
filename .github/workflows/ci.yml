@@ -44,6 +44,20 @@ jobs:
         with:
           persist-credentials: false
       - run: bash .github/siblings.sh checkout
+      # The server tests open a real project store in the temporary folder, and the store refuses a volume whose
+      # drive-cache flushes are turned off. The Linux runner's own disk is mounted that way, so the tests get a
+      # small ext4 volume with the default mount options instead.
+      - name: A volume the project store accepts (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          echo "the runner's temporary folder is on: $(findmnt -no FSTYPE,OPTIONS -T "${TMPDIR:-/tmp}")"
+          truncate -s 1G "$RUNNER_TEMP/store.img"
+          mkfs.ext4 -q -F "$RUNNER_TEMP/store.img"
+          sudo mkdir -p /mnt/store
+          sudo mount -o loop "$RUNNER_TEMP/store.img" /mnt/store
+          sudo chown "$(id -u):$(id -g)" /mnt/store
+          echo "the tests' temporary folder is on: $(findmnt -no FSTYPE,OPTIONS -T /mnt/store)"
+          echo "TMPDIR=/mnt/store" >> "$GITHUB_ENV"
       - run: cargo test --workspace --locked --no-fail-fast
   wasm:
     runs-on: ubuntu-latest
