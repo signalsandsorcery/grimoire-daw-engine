@@ -1,0 +1,20 @@
+# The sibling repositories this one builds against, one per line:
+#
+#   <repository under github.com/signalsandsorcery> <full 40-character commit>
+#
+# CI checks each one out beside this repository at exactly that commit (.github/siblings.sh). A path dependency on a
+# sibling with no line here fails CI: a sibling never floats on its main branch.
+#
+# To move a sibling, change its commit here in the same pull request that needs the newer code, and run
+# `cargo update -p <crate>` if the sibling's own dependencies changed (here and in crates/grimoire-web/sampler, which
+# has its own Cargo.lock).
+
+cantrips-audio-dsp b4b5e98bc41044447233e4d68f578be7ad588cbd
+familiar-plugin-sdk cbd2c23d9ec600a6e15cfaf769a9de9021e4e127
+leyline-audio-graph 9e031bddeb781382844a14bbe0fabd02d69147e8
+# The four below are the heads of pull requests that make each repository's main match what it published. Cargo.lock
+# here was made against them. Move each to its main once it merges.
+procession-timeline-engine fd6a4a4125145842c581e34a8b4969f5c7c0017b
+scriptorium-audio-media cdf70e7a5b12cb02a2c861da41f641250ac8927d
+summoner-plugin-host 9cb72769a7655d44eb316dc3a5ea81f8460872c1
+tapestry-session-model 98ecbf847282e693909c248ba6a7497a6d538ce0
