@@ -9,7 +9,7 @@
 # `cargo update -p <crate>` if the sibling's own dependencies changed (here and in crates/grimoire-web/sampler, which
 # has its own Cargo.lock).
 
-cantrips-audio-dsp b4b5e98bc41044447233e4d68f578be7ad588cbd
+cantrips-audio-dsp a3bfe54713906ad00043d6c82095a44d9afda2c8
 familiar-plugin-sdk cbd2c23d9ec600a6e15cfaf769a9de9021e4e127
 leyline-audio-graph 9e031bddeb781382844a14bbe0fabd02d69147e8
 procession-timeline-engine 16fd14b5cdae01f480a8647aeaeadc7ff9cd2874

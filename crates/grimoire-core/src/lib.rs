@@ -12,6 +12,7 @@
 #![deny(clippy::print_stderr, clippy::print_stdout)]
 
 pub mod scenes;
+pub mod transport;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;

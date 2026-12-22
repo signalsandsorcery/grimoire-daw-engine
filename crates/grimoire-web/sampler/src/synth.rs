@@ -117,6 +117,18 @@ fn valid_frame(t: f64) -> bool {
     (0.0..=9_007_199_254_740_991.0).contains(&t) && t.fract() == 0.0
 }
 
+// The looping transport owns musical release ticks. Transfer only this
+// block's events into the synth, preserving running envelopes and tails.
+pub(super) fn transport_event(id: u32, frame: u64, start: Option<(u8, f32)>) -> bool {
+    with(|p| {
+        if p.pending.len() >= EVENT_LIMIT {
+            return false;
+        }
+        p.insert(Event { frame, id, start });
+        true
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn synth_schedule(id: u32, key: u32, velocity: f32, frame: f64, end: f64) -> bool {
     if key > 127
@@ -174,6 +186,116 @@ mod tests {
             .is_null()
         );
     }
+    #[test]
+    fn tempo_boundary_preserves_rounded_attacks_exactly_once_in_order() {
+        use super::super::transport::*;
+        fn run(transport: bool) -> Vec<f32> {
+            init();
+            // Old tempo frames. 255.49 already sounded. 255.5 and 255.8
+            // round to the boundary yet precede the new plan's seek beat.
+            let onsets = [255.49, 255.5, 255.8, 255.8, 256., 256.5];
+            let plan = |bpm| {
+                assert!(transport_plan(bpm, 4., 4.));
+                for (i, &onset) in onsets.iter().enumerate() {
+                    assert!(transport_note(
+                        60 + i as u32,
+                        0.75,
+                        onset / 24000.,
+                        64. / 24000.
+                    ));
+                }
+                assert!(transport_finalize());
+            };
+            if transport {
+                assert!(transport_init(48000, true, false));
+                plan(120.);
+                assert!(transport_start(0., 0.));
+            } else {
+                for (i, (start, end)) in [
+                    (255., 383.),
+                    (256., 383.),
+                    (256., 384.),
+                    (256., 384.),
+                    (256., 384.),
+                    (257., 385.),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    assert!(synth_schedule(
+                        i as u32 + 1,
+                        60 + i as u32,
+                        0.75,
+                        start,
+                        end
+                    ));
+                }
+            }
+            let mut pcm = Vec::new();
+            for i in 0..5 {
+                let frame = f64::from(i * 128);
+                if transport {
+                    if i == 1 {
+                        plan(60.);
+                        assert!(transport_tempo(256., 256. / 24000.));
+                    }
+                    assert!(transport_process(frame));
+                }
+                assert!(synth_render(frame));
+                with(|p| pcm.extend_from_slice(&p.pcm));
+            }
+            pcm
+        }
+        let reference = run(false);
+        let actual = run(true);
+        assert!(reference.iter().any(|v| v.abs() > 0.01));
+        assert_eq!(
+            actual.iter().zip(reference).position(|(a, b)| *a != b),
+            None
+        );
+    }
+
+    #[test]
+    fn tempo_change_preserves_envelopes_and_retimes_unrounded_releases() {
+        use super::super::transport::*;
+        fn run(transport: bool) -> Vec<f32> {
+            init();
+            let plan = |bpm| {
+                assert!(transport_plan(bpm, 4., 0.));
+                // At 120 BPM these notes end at 224 and 960.4 frames.
+                assert!(transport_note(60, 0.8, 0., 224. / 24000.));
+                assert!(transport_note(64, 0.6, 0., 960.4 / 24000.));
+                assert!(transport_finalize());
+            };
+            if transport {
+                assert!(transport_init(48000, true, false));
+                plan(120.);
+                assert!(transport_tempo(0., 0.)); // First launch has no predecessor.
+            } else {
+                assert!(synth_schedule(1, 60, 0.8, 0., 224.));
+                // 256 + 2 * (960.4 - 256) = 1664.8, rounded once to 1665.
+                assert!(synth_schedule(2, 64, 0.6, 0., 1665.));
+            }
+            let mut pcm = Vec::new();
+            for i in 0..16 {
+                let frame = f64::from(i * 128);
+                if transport {
+                    if i == 1 {
+                        plan(60.);
+                        assert!(transport_tempo(256., 256. / 24000.));
+                    }
+                    assert!(transport_process(frame));
+                }
+                assert!(synth_render(frame));
+                with(|p| pcm.extend_from_slice(&p.pcm));
+            }
+            pcm
+        }
+        let reference = run(false);
+        assert!(reference[256..1665].iter().any(|v| v.abs() > 0.01));
+        assert_eq!(run(true), reference);
+    }
+
     #[test]
     fn absolute_frames_and_reset() {
         init();

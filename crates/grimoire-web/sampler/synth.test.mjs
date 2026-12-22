@@ -32,6 +32,14 @@ function host(synth = preset) {
   const channel = new Float32Array(128);
   const right = new Float32Array(128);
   return {
+    events,
+    command(data) { player.port.onmessage({data}); },
+    replay() {
+      scope.currentFrame -= 128;
+      channel.fill(NaN);
+      right.fill(NaN);
+      return this.render(1);
+    },
     send(type, notes) { player.port.onmessage({data: {type, notes}}); },
     render(blocks) {
       const pcm = [];
@@ -46,6 +54,24 @@ function host(synth = preset) {
     },
   };
 }
+
+test('a second pull at the same audio frame reuses PCM without advancing the clip or synth', () => {
+  const reference = host();
+  const actual = host();
+  for (const player of [reference, actual]) {
+    player.command({type:'plan', revision:1, bpm:120, barBeats:4, loopBeats:4,
+      notes:[{pitch:69, velocity:0.8, startBeat:0, durationBeats:1}]});
+    player.command({type:'launch', revision:1, frame:0, beat:0});
+  }
+  const first = reference.render(1);
+  assert.ok(first.some(x => x !== 0));
+  assert.deepEqual(actual.render(1), first);
+  assert.deepEqual(actual.replay(), first);
+  assert.deepEqual(actual.render(3), reference.render(3));
+  assert.deepEqual(actual.events, ['ready','prepared']);
+  actual.send('reset');
+  assert.ok(actual.replay().every(x => x === 0));
+});
 
 const note = {id: 1, key: 69, velocity: 0.8, frame: 47, end: 4847};
 test('WASM starts A4 at its frame, releases and returns to silence', () => {
