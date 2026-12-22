@@ -96,7 +96,7 @@ version = "0.1.0"
 dependencies = [
  "familiar-wasm-abi",
  "leyline",
- "orrery-time 0.4.0 (git+https://github.com/signalsandsorcery/orrery-musical-time.git?rev=bcb4a387671c3c01b27d247794dd94d3bcda75eb)",
+ "orrery-time",
  "procession",
  "summoner-web",
 ]
@@ -191,17 +191,8 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 [[package]]
 name = "orrery-time"
 version = "0.4.0"
-source = "git+https://github.com/shiehn/orrery-musical-time.git?rev=bc72bc1bbd4cd2b2f8ce51d4aecc03787f8e0f4d#bc72bc1bbd4cd2b2f8ce51d4aecc03787f8e0f4d"
-
-[[package]]
-name = "orrery-time"
-version = "0.4.0"
-source = "git+https://github.com/shiehn/orrery-musical-time.git?rev=bcb4a387671c3c01b27d247794dd94d3bcda75eb#bcb4a387671c3c01b27d247794dd94d3bcda75eb"
-
-[[package]]
-name = "orrery-time"
-version = "0.4.0"
-source = "git+https://github.com/signalsandsorcery/orrery-musical-time.git?rev=bcb4a387671c3c01b27d247794dd94d3bcda75eb#bcb4a387671c3c01b27d247794dd94d3bcda75eb"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "24cfaaa23468b481bff7b0040132e487af51473f7cb91b5470e1032d7656b6e8"
 
 [[package]]
 name = "proc-macro2"
@@ -216,7 +207,7 @@ dependencies = [
 name = "procession"
 version = "0.1.0"
 dependencies = [
- "orrery-time 0.4.0 (git+https://github.com/shiehn/orrery-musical-time.git?rev=bcb4a387671c3c01b27d247794dd94d3bcda75eb)",
+ "orrery-time",
 ]
 
 [[package]]
@@ -231,7 +222,8 @@ dependencies = [
 [[package]]
 name = "runecraft-contracts"
 version = "0.4.1"
-source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=fb08da6d45be6eaa951b1b4a2133df29145927bd#fb08da6d45be6eaa951b1b4a2133df29145927bd"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72c34a9925dc5187c134d99450818d73138a7e4478b8437e4c4f1439a6d0d1f7"
 
 [[package]]
 name = "rustix"
@@ -308,7 +300,7 @@ dependencies = [
 name = "summoner-proto"
 version = "0.4.3"
 dependencies = [
- "orrery-time 0.4.0 (git+https://github.com/shiehn/orrery-musical-time.git?rev=bc72bc1bbd4cd2b2f8ce51d4aecc03787f8e0f4d)",
+ "orrery-time",
  "runecraft-contracts",
  "serde",
  "serde_json",
