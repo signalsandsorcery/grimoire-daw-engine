@@ -1,4 +1,4 @@
-//! `grimoire-core`: host-driven, sans-thread DAW engine core (`S-1027` / `#202`).
+//! `grimoire-core`: host-driven, sans-thread DAW engine core.
 //!
 //! - **Typed commands & opaque storage IDs:** No JSON-RPC strings or storage-scheme dispatch here
 //!   (those live in `grimoire-rpc` and host adapters).
@@ -50,7 +50,7 @@ pub struct PluginSpec {
     pub format: PluginFormat,
 }
 
-/// Bounded cooperative work budget supplied by the host (`S-1027` §3).
+/// Bounded cooperative work budget supplied by the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkBudget {
     /// Maximum deterministic work units to execute in this pump call.
@@ -68,7 +68,7 @@ pub struct WorkProgress {
     pub remaining: u32,
 }
 
-/// Admitted command ordering metadata (`S-1027` §2).
+/// Admitted command ordering metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActivationStamp {
     /// Monotonic acceptance sequence number.
@@ -79,7 +79,7 @@ pub struct ActivationStamp {
     pub generation: u64,
 }
 
-/// Storage transaction state separating acceptance from durable completion (`S-1027` §4).
+/// Storage transaction state separating acceptance from durable completion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxStatus {
     /// Accepted into the storage queue; durable completion pending adapter acknowledgement.
@@ -203,7 +203,7 @@ pub enum CoreEvent {
     TxUpdated(TxStatus),
 }
 
-/// Fixed capacity of the cooperative job queue (`S-1027` bounded-callback invariant).
+/// Fixed capacity of the cooperative job queue.
 pub const MAX_PENDING_JOBS: usize = 64;
 
 /// Fixed capacity of the scheduled transport activation queue.
@@ -553,7 +553,7 @@ impl<H: PluginHost> GrimoireCore<H> {
         Ok(stamp)
     }
 
-    /// Pumps up to `budget.max_units` of cooperative work (`S-1027` §3).
+    /// Pumps up to `budget.max_units` of cooperative work.
     pub fn pump_work(&mut self, budget: WorkBudget) -> WorkProgress {
         let mut done = 0u32;
         while done < budget.max_units {
@@ -613,7 +613,7 @@ impl<H: PluginHost> GrimoireCore<H> {
         self.pending_txs.get(&tx_id).map(|e| e.status)
     }
 
-    /// Delivers the storage adapter's durable completion acknowledgement (`S-1027` §4).
+    /// Delivers the storage adapter's durable completion acknowledgement.
     pub fn ack_commit(&mut self, tx_id: u64, ack: CommitAck) -> Result<TxStatus, CoreError> {
         let Some(entry) = self.pending_txs.get(&tx_id).copied() else {
             return Err(CoreError::UnknownTx(tx_id));
