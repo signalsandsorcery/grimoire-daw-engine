@@ -48,7 +48,10 @@ impl AssetPaths {
 
         Self {
             saas_web_dir: manifest_dir.join("web"),
-            core_web_dir: workspace_root.join("crates").join("grimoire-web").join("web"),
+            core_web_dir: workspace_root
+                .join("crates")
+                .join("grimoire-web")
+                .join("web"),
             glyphwork_js: sas_lab
                 .join("glyphwork-audio-ui")
                 .join("dist")
@@ -146,7 +149,9 @@ fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
 
     let header_text = String::from_utf8_lossy(&raw[..header_end]);
     let mut lines = header_text.split("\r\n");
-    let req_line = lines.next().ok_or_else(|| "missing request line".to_owned())?;
+    let req_line = lines
+        .next()
+        .ok_or_else(|| "missing request line".to_owned())?;
     let mut parts = req_line.split_whitespace();
     let method = parts
         .next()
@@ -222,7 +227,11 @@ fn dispatch(state: &ServerState, req: &HttpRequest) -> HttpResponse {
         return dispatch_api(state, req);
     }
     if req.method != "GET" && req.method != "HEAD" {
-        return HttpResponse::json(405, "Method Not Allowed", json!({ "error": "method_not_allowed" }));
+        return HttpResponse::json(
+            405,
+            "Method Not Allowed",
+            json!({ "error": "method_not_allowed" }),
+        );
     }
     dispatch_static(&state.assets, &req.path)
 }
@@ -246,7 +255,10 @@ fn dispatch_api(state: &ServerState, req: &HttpRequest) -> HttpResponse {
         let mut resp = HttpResponse::json(200, "OK", json!({ "user": user }));
         resp.extra_headers.push((
             "Set-Cookie".to_owned(),
-            format!("sas_dev_user={}; Path=/; HttpOnly; SameSite=Lax", ident.user_id),
+            format!(
+                "sas_dev_user={}; Path=/; HttpOnly; SameSite=Lax",
+                ident.user_id
+            ),
         ));
         return resp;
     }
@@ -286,7 +298,11 @@ fn dispatch_api(state: &ServerState, req: &HttpRequest) -> HttpResponse {
                     Err(e) => HttpResponse::err(e),
                 }
             }
-            _ => HttpResponse::json(405, "Method Not Allowed", json!({ "error": "method_not_allowed" })),
+            _ => HttpResponse::json(
+                405,
+                "Method Not Allowed",
+                json!({ "error": "method_not_allowed" }),
+            ),
         };
     }
 
@@ -405,7 +421,10 @@ fn dispatch_project_route(
                 Err(e) => HttpResponse::err(e),
             }
         }
-        _ => HttpResponse::err(ApiError::NotFound(format!("project route {} not found", req.path))),
+        _ => HttpResponse::err(ApiError::NotFound(format!(
+            "project route {} not found",
+            req.path
+        ))),
     }
 }
 
@@ -443,7 +462,8 @@ fn dispatch_blob_route(
                 Ok(blob) => {
                     let mime = blob_mime(&blob.meta.ext);
                     if let Some((start, end, total)) = blob.range {
-                        let mut resp = HttpResponse::bytes(206, "Partial Content", mime, blob.bytes);
+                        let mut resp =
+                            HttpResponse::bytes(206, "Partial Content", mime, blob.bytes);
                         resp.extra_headers
                             .push(("Accept-Ranges".into(), "bytes".into()));
                         resp.extra_headers.push((
@@ -491,8 +511,14 @@ fn blob_mime(ext: &str) -> &'static str {
 
 fn dispatch_static(assets: &AssetPaths, path: &str) -> HttpResponse {
     let (file_path, mime): (&PathBuf, &'static str) = match path {
-        "/" | "/index.html" => (&assets.saas_web_dir.join("index.html"), "text/html; charset=utf-8"),
-        "/styles.css" => (&assets.saas_web_dir.join("styles.css"), "text/css; charset=utf-8"),
+        "/" | "/index.html" => (
+            &assets.saas_web_dir.join("index.html"),
+            "text/html; charset=utf-8",
+        ),
+        "/styles.css" => (
+            &assets.saas_web_dir.join("styles.css"),
+            "text/css; charset=utf-8",
+        ),
         "/studio-bridge.js" => (
             &assets.saas_web_dir.join("studio-bridge.js"),
             "application/javascript; charset=utf-8",
@@ -509,11 +535,19 @@ fn dispatch_static(assets: &AssetPaths, path: &str) -> HttpResponse {
             &assets.core_web_dir.join("opfs-worker.js"),
             "application/javascript; charset=utf-8",
         ),
-        "/glyphwork.js" => (&assets.glyphwork_js, "application/javascript; charset=utf-8"),
+        "/glyphwork.js" => (
+            &assets.glyphwork_js,
+            "application/javascript; charset=utf-8",
+        ),
         "/grimoire_web.wasm" => (&assets.grimoire_wasm, "application/wasm"),
         "/plugins/familiar_gain.wasm" => (&assets.plugin_wasm, "application/wasm"),
         _ => {
-            return HttpResponse::bytes(404, "Not Found", "text/plain; charset=utf-8", b"Not Found".to_vec());
+            return HttpResponse::bytes(
+                404,
+                "Not Found",
+                "text/plain; charset=utf-8",
+                b"Not Found".to_vec(),
+            );
         }
     };
 

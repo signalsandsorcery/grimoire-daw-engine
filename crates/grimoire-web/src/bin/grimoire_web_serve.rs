@@ -40,7 +40,11 @@ fn handle_client(
     let (status, mime, body) = match clean {
         "/" | "/index.html" => match fs::read(web_dir.join("index.html")) {
             Ok(b) => ("200 OK", content_type(".html"), b),
-            Err(_) => ("404 Not Found", "text/plain", b"index.html not found".to_vec()),
+            Err(_) => (
+                "404 Not Found",
+                "text/plain",
+                b"index.html not found".to_vec(),
+            ),
         },
         "/app.js" => match fs::read(web_dir.join("app.js")) {
             Ok(b) => ("200 OK", content_type(".js"), b),
@@ -48,22 +52,35 @@ fn handle_client(
         },
         "/worklet.js" => match fs::read(web_dir.join("worklet.js")) {
             Ok(b) => ("200 OK", content_type(".js"), b),
-            Err(_) => ("404 Not Found", "text/plain", b"worklet.js not found".to_vec()),
+            Err(_) => (
+                "404 Not Found",
+                "text/plain",
+                b"worklet.js not found".to_vec(),
+            ),
         },
         "/opfs-worker.js" => match fs::read(web_dir.join("opfs-worker.js")) {
             Ok(b) => ("200 OK", content_type(".js"), b),
-            Err(_) => ("404 Not Found", "text/plain", b"opfs-worker.js not found".to_vec()),
+            Err(_) => (
+                "404 Not Found",
+                "text/plain",
+                b"opfs-worker.js not found".to_vec(),
+            ),
         },
         "/glyphwork.js" => match fs::read(glyphwork_path) {
             Ok(b) => ("200 OK", content_type(".js"), b),
-            Err(_) => ("404 Not Found", "text/plain", b"glyphwork.js not found".to_vec()),
+            Err(_) => (
+                "404 Not Found",
+                "text/plain",
+                b"glyphwork.js not found".to_vec(),
+            ),
         },
         "/grimoire_web.wasm" => match fs::read(wasm_path) {
             Ok(b) => ("200 OK", content_type(".wasm"), b),
             Err(_) => (
                 "404 Not Found",
                 "text/plain",
-                b"grimoire_web.wasm not found (build with --target wasm32-unknown-unknown)".to_vec(),
+                b"grimoire_web.wasm not found (build with --target wasm32-unknown-unknown)"
+                    .to_vec(),
             ),
         },
         "/plugins/familiar_gain.wasm" => match fs::read(plugin_wasm_path) {
@@ -91,7 +108,10 @@ fn main() {
         .unwrap_or_else(|| "127.0.0.1:8787".to_string());
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let web_dir = manifest_dir.join("web");
-    let workspace_root = manifest_dir.parent().and_then(Path::parent).unwrap_or(&manifest_dir);
+    let workspace_root = manifest_dir
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(&manifest_dir);
     let release_dir = workspace_root
         .join("target")
         .join("wasm32-unknown-unknown")
@@ -110,6 +130,12 @@ fn main() {
     println!("Serving WASM from {}", wasm_path.display());
 
     for stream in listener.incoming().flatten() {
-        handle_client(stream, &web_dir, &wasm_path, &plugin_wasm_path, &glyphwork_path);
+        handle_client(
+            stream,
+            &web_dir,
+            &wasm_path,
+            &plugin_wasm_path,
+            &glyphwork_path,
+        );
     }
 }

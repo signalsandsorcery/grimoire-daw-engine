@@ -16,9 +16,7 @@ pub mod studio;
 use cantrips::biquad::{Biquad, BiquadConfig, BiquadMode};
 use cantrips::delay::{DelayConfig, StereoDelay};
 use cantrips::limiter::{Limiter, LimiterConfig};
-use familiar_wasm_abi::{
-    FAMILIAR_ABI_V1, FamiliarProcessor, GainProcessor, validate_and_process,
-};
+use familiar_wasm_abi::{FAMILIAR_ABI_V1, FamiliarProcessor, GainProcessor, validate_and_process};
 use grimoire_core::{CoreCommand, GrimoireCore, NullPluginHost, ProjectId, TxStatus, WorkBudget};
 use grimoire_rpc::RpcAdapter;
 use grimoire_tapestry_bridge::TapestryCommitAdapter;
@@ -384,7 +382,9 @@ impl WebEngine {
         } else {
             220.0
         };
-        self.params.tone_hz_bits.store(clamped_hz.to_bits(), Ordering::Relaxed);
+        self.params
+            .tone_hz_bits
+            .store(clamped_hz.to_bits(), Ordering::Relaxed);
         {
             let mut st = self.studio.borrow_mut();
             st.playing = true;
@@ -489,17 +489,16 @@ impl WebEngine {
     /// Reads the saved `session.json` snapshot back from `Tapestry` OPFS storage.
     pub fn read_snapshot(&self) -> Result<String, String> {
         let path = FilePath::new("session.json").map_err(|e| format!("{e:?}"))?;
-        let bytes = self
-            .store
-            .read_file(&path)
-            .map_err(|e| format!("{e:?}"))?;
+        let bytes = self.store.read_file(&path).map_err(|e| format!("{e:?}"))?;
         String::from_utf8(bytes).map_err(|e| e.to_string())
     }
 
     /// Renders `frames` interleaved stereo samples through `StudioSession` + `Leyline` graph and returns count.
     pub fn render(&mut self, frames: usize) -> usize {
         let n = frames.min(MAX_RENDER_FRAMES);
-        self.studio.borrow_mut().render_tracks(&mut self.dry_in[..n]);
+        self.studio
+            .borrow_mut()
+            .render_tracks(&mut self.dry_in[..n]);
         let (mono, sil) = self.out_buf.split_at_mut(MAX_RENDER_FRAMES);
         let mut outs = [&mut mono[..n], &mut sil[..n]];
         self.graph_audio
@@ -761,7 +760,10 @@ mod tests {
         for _ in 0..64 {
             eng.render(128);
         }
-        assert!(eng.last_peak() < 1e-4, "muted track should decay to silence");
+        assert!(
+            eng.last_peak() < 1e-4,
+            "muted track should decay to silence"
+        );
 
         // 3. SummonerWeb plugin resolution
         assert!(matches!(
@@ -776,7 +778,9 @@ mod tests {
         // 4. Tapestry OPFS split-transaction save & readback
         let rev = eng.save_snapshot().expect("OPFS snapshot commit succeeds");
         assert!(rev >= 1);
-        let json = eng.read_snapshot().expect("OPFS snapshot readback succeeds");
+        let json = eng
+            .read_snapshot()
+            .expect("OPFS snapshot readback succeeds");
         assert!(json.contains("\"eqHz\":3000"));
         assert!(json.contains("\"muted\":true"));
 

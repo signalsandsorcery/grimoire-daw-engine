@@ -569,8 +569,8 @@ impl SaasStorage {
             .project_lock
             .lock()
             .map_err(|_| ApiError::Internal("project lock poisoned".into()))?;
-        let (store, _) = Store::open_at(&self.project_dir(project_id), ro_opts())
-            .map_err(map_open_err)?;
+        let (store, _) =
+            Store::open_at(&self.project_dir(project_id), ro_opts()).map_err(map_open_err)?;
         read_project_detail(&store, meta)
     }
 
@@ -621,8 +621,8 @@ impl SaasStorage {
                 .project_lock
                 .lock()
                 .map_err(|_| ApiError::Internal("project lock poisoned".into()))?;
-            let (mut store, _) = Store::open_at(&self.project_dir(project_id), rw_opts())
-                .map_err(map_open_err)?;
+            let (mut store, _) =
+                Store::open_at(&self.project_dir(project_id), rw_opts()).map_err(map_open_err)?;
 
             let current_gen = store.generation();
             if current_gen != req.expected_generation {
@@ -714,8 +714,8 @@ impl SaasStorage {
             .project_lock
             .lock()
             .map_err(|_| ApiError::Internal("project lock poisoned".into()))?;
-        let (store, _) = Store::open_at(&self.project_dir(project_id), ro_opts())
-            .map_err(map_open_err)?;
+        let (store, _) =
+            Store::open_at(&self.project_dir(project_id), ro_opts()).map_err(map_open_err)?;
 
         let mut revs = Vec::new();
         for (path, _) in store.manifest().files() {
@@ -747,16 +747,16 @@ impl SaasStorage {
                 .project_lock
                 .lock()
                 .map_err(|_| ApiError::Internal("project lock poisoned".into()))?;
-            let (store, _) = Store::open_at(&self.project_dir(project_id), ro_opts())
-                .map_err(map_open_err)?;
+            let (store, _) =
+                Store::open_at(&self.project_dir(project_id), ro_opts()).map_err(map_open_err)?;
             let rev_path = FilePath::new(&format!("revisions/{target_generation}.json"))
                 .map_err(map_name_err)?;
             store
                 .read_json::<RevisionSnapshot>(&rev_path)
                 .map_err(|e| match e {
-                    tapestry_store::ReadError::Missing => ApiError::NotFound(format!(
-                        "revision {target_generation} not found"
-                    )),
+                    tapestry_store::ReadError::Missing => {
+                        ApiError::NotFound(format!("revision {target_generation} not found"))
+                    }
                     other => ApiError::Internal(format!("read revision: {other}")),
                 })?
         };
@@ -921,9 +921,7 @@ impl SaasStorage {
                             .map(|v| v as u32)
                             .collect()
                     })
-                    .unwrap_or_else(|| {
-                        detail.mixer_graph.tracks.iter().map(|t| t.id).collect()
-                    });
+                    .unwrap_or_else(|| detail.mixer_graph.tracks.iter().map(|t| t.id).collect());
                 let id = detail.scenes.next_scene_id;
                 detail.scenes.next_scene_id += 1;
                 detail.scenes.scenes.push(SceneRecord {
@@ -1020,7 +1018,9 @@ impl SaasStorage {
                 summary = format!("Attached audio blob to track {track_id}");
             }
             other => {
-                return Err(ApiError::BadRequest(format!("unknown studio tool: {other}")));
+                return Err(ApiError::BadRequest(format!(
+                    "unknown studio tool: {other}"
+                )));
             }
         }
 
@@ -1100,7 +1100,9 @@ impl SaasStorage {
         };
 
         self.with_catalog(|cat| {
-            cat.blobs.entry(actual.clone()).or_insert_with(|| meta.clone());
+            cat.blobs
+                .entry(actual.clone())
+                .or_insert_with(|| meta.clone());
             Ok(meta.clone())
         })
     }
@@ -1338,8 +1340,7 @@ impl SaasStorage {
             .catalog_lock
             .lock()
             .map_err(|_| ApiError::Internal("catalog lock poisoned".into()))?;
-        let (store, _) =
-            Store::open_at(&self.catalog_dir(), ro_opts()).map_err(map_open_err)?;
+        let (store, _) = Store::open_at(&self.catalog_dir(), ro_opts()).map_err(map_open_err)?;
         let state = read_catalog_state(&store)?;
         f(&state)
     }
@@ -1355,7 +1356,9 @@ impl SaasStorage {
         let dir = self.catalog_dir();
         let mut store = match Store::open_at(&dir, rw_opts()) {
             Ok((s, _)) => s,
-            Err(OpenError::NotAProject) => Store::create_at(&dir, rw_opts()).map_err(map_open_err)?,
+            Err(OpenError::NotAProject) => {
+                Store::create_at(&dir, rw_opts()).map_err(map_open_err)?
+            }
             Err(e) => return Err(map_open_err(e)),
         };
 
@@ -1468,25 +1471,28 @@ fn write_project_files(
     mixer_graph: &MixerGraphDocument,
     snap: &RevisionSnapshot,
 ) -> Result<(), ApiError> {
-    c.write_json(FilePath::new("project.json").map_err(map_name_err)?, project)
-        .map_err(|e| ApiError::Internal(format!("canonical json: {e}")))?
-        .write_json(FilePath::new("scenes.json").map_err(map_name_err)?, scenes)
-        .map_err(|e| ApiError::Internal(format!("canonical json: {e}")))?
-        .write_json(
-            FilePath::new("arrangement.json").map_err(map_name_err)?,
-            arrangement,
-        )
-        .map_err(|e| ApiError::Internal(format!("canonical json: {e}")))?
-        .write_json(
-            FilePath::new("mixer_graph.json").map_err(map_name_err)?,
-            mixer_graph,
-        )
-        .map_err(|e| ApiError::Internal(format!("canonical json: {e}")))?
-        .write_json(
-            FilePath::new(&format!("revisions/{}.json", snap.generation)).map_err(map_name_err)?,
-            snap,
-        )
-        .map_err(|e| ApiError::Internal(format!("canonical json: {e}")))?;
+    c.write_json(
+        FilePath::new("project.json").map_err(map_name_err)?,
+        project,
+    )
+    .map_err(|e| ApiError::Internal(format!("canonical json: {e}")))?
+    .write_json(FilePath::new("scenes.json").map_err(map_name_err)?, scenes)
+    .map_err(|e| ApiError::Internal(format!("canonical json: {e}")))?
+    .write_json(
+        FilePath::new("arrangement.json").map_err(map_name_err)?,
+        arrangement,
+    )
+    .map_err(|e| ApiError::Internal(format!("canonical json: {e}")))?
+    .write_json(
+        FilePath::new("mixer_graph.json").map_err(map_name_err)?,
+        mixer_graph,
+    )
+    .map_err(|e| ApiError::Internal(format!("canonical json: {e}")))?
+    .write_json(
+        FilePath::new(&format!("revisions/{}.json", snap.generation)).map_err(map_name_err)?,
+        snap,
+    )
+    .map_err(|e| ApiError::Internal(format!("canonical json: {e}")))?;
     Ok(())
 }
 
@@ -1573,7 +1579,12 @@ fn decode_mono_audio(bytes: &[u8]) -> Result<Vec<f32>, String> {
 fn extract_audio_info_and_peaks(
     ext: &str,
     bytes: &[u8],
-) -> (Option<u32>, Option<u16>, Option<u64>, Option<Vec<PeakBucket>>) {
+) -> (
+    Option<u32>,
+    Option<u16>,
+    Option<u64>,
+    Option<Vec<PeakBucket>>,
+) {
     if ext == "qoa"
         && let Ok(dec) = qoa::decode_qoa(bytes)
         && let Some(ch0) = dec.channels.first()
@@ -1645,11 +1656,17 @@ fn is_valid_sha256(s: &str) -> bool {
 }
 
 fn rw_opts() -> OpenOptions {
-    OpenOptions::read_write(AppInfo::new("grimoire-saas-server", env!("CARGO_PKG_VERSION")))
+    OpenOptions::read_write(AppInfo::new(
+        "grimoire-saas-server",
+        env!("CARGO_PKG_VERSION"),
+    ))
 }
 
 fn ro_opts() -> OpenOptions {
-    OpenOptions::read_only(AppInfo::new("grimoire-saas-server", env!("CARGO_PKG_VERSION")))
+    OpenOptions::read_only(AppInfo::new(
+        "grimoire-saas-server",
+        env!("CARGO_PKG_VERSION"),
+    ))
 }
 
 fn now_ms() -> u64 {

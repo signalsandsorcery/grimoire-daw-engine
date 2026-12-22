@@ -5,9 +5,9 @@ use std::sync::Arc;
 use grimoire_core::{CoreCommand, GrimoireCore, NullPluginHost, ProjectId, WorkBudget};
 use leyline::{Config, ConnectOptions, Description, Env, Io, Node, NodeId, Ports, Process, When};
 use procession::{
-    AudioId, AudioSource, Body, Caps, Config as ProcConfig, Lane, LaneId, LaneKind, Plan,
+    AudioId, AudioSource, Body, Caps, Config as ProcConfig, Lane, LaneId, LaneKind, PPQ, Plan,
     Player as ProcPlayer, PlayerCaps, Region, RegionId, Sequencer, Source, TestMap, Timeline,
-    Window, PPQ,
+    Window,
 };
 
 #[derive(Clone, PartialEq)]
@@ -81,15 +81,17 @@ impl Node for BounceNode {
                 .unwrap();
 
                 let timeline = Timeline {
-                    lanes: vec![Lane::new(LaneId(1), LaneKind::Audio).with_region(Region::new(
-                        RegionId(1),
-                        0,
-                        2 * PPQ,
-                        Source::Audio {
-                            id: AudioId(1),
-                            window: Window::at(0),
-                        },
-                    ))],
+                    lanes: vec![
+                        Lane::new(LaneId(1), LaneKind::Audio).with_region(Region::new(
+                            RegionId(1),
+                            0,
+                            2 * PPQ,
+                            Source::Audio {
+                                id: AudioId(1),
+                                window: Window::at(0),
+                            },
+                        )),
+                    ],
                     sources: vec![AudioSource {
                         id: AudioId(1),
                         frames: stop_frame,

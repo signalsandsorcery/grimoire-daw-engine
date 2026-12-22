@@ -32,7 +32,10 @@ fn main() {
         "Signals & Sorcery Studio SaaS Server listening at http://{}",
         srv.addr()
     );
-    println!("Persisting Tapestry stores & CAS blobs under {}", data_dir.display());
+    println!(
+        "Persisting Tapestry stores & CAS blobs under {}",
+        data_dir.display()
+    );
 
     loop {
         thread::sleep(Duration::from_secs(60));

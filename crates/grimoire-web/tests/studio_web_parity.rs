@@ -80,13 +80,21 @@ fn web_zero_audio_thread_allocations_under_128_frame_worklet_quanta() {
     }
     IN_AUDIO.with(|f| f.set(false));
 
-    assert_eq!(AUDIO_ALLOCS.load(Ordering::Relaxed), 0, "audio render allocated!");
+    assert_eq!(
+        AUDIO_ALLOCS.load(Ordering::Relaxed),
+        0,
+        "audio render allocated!"
+    );
     assert_eq!(
         AUDIO_REALLOCS.load(Ordering::Relaxed),
         0,
         "audio render reallocated!"
     );
-    assert_eq!(AUDIO_FREES.load(Ordering::Relaxed), 0, "audio render freed!");
+    assert_eq!(
+        AUDIO_FREES.load(Ordering::Relaxed),
+        0,
+        "audio render freed!"
+    );
 }
 
 #[test]
@@ -186,7 +194,9 @@ fn web_rpc_wire_protocol_and_error_codes_parity() {
     .to_owned();
     assert!(unknown.contains("-32001"));
 
-    let parse_err = std::str::from_utf8(eng.handle_rpc("{bad json")).unwrap().to_owned();
+    let parse_err = std::str::from_utf8(eng.handle_rpc("{bad json"))
+        .unwrap()
+        .to_owned();
     assert!(parse_err.contains("-32700"));
 
     let bad_ver = std::str::from_utf8(
@@ -281,9 +291,7 @@ fn web_studio_generate_tracks_and_64_track_mix_saturation() {
 fn web_studio_create_and_launch_scenes_isolates_active_tracks() {
     let mut eng = WebEngine::new(48_000);
     let rpc = |eng: &mut WebEngine, req: &str| {
-        std::str::from_utf8(eng.handle_rpc(req))
-            .unwrap()
-            .to_owned()
+        std::str::from_utf8(eng.handle_rpc(req)).unwrap().to_owned()
     };
 
     let t2 = rpc(
@@ -339,9 +347,7 @@ fn web_studio_create_and_launch_scenes_isolates_active_tracks() {
 fn web_studio_freeze_and_unfreeze_preserves_plugin_and_audio() {
     let mut eng = WebEngine::new(48_000);
     let rpc = |eng: &mut WebEngine, req: &str| {
-        std::str::from_utf8(eng.handle_rpc(req))
-            .unwrap()
-            .to_owned()
+        std::str::from_utf8(eng.handle_rpc(req)).unwrap().to_owned()
     };
 
     // Choose wam2:dexed on Track 1, freeze 1024 frames, render frozen, unfreeze, verify hosted & non-silent
@@ -388,9 +394,7 @@ fn web_studio_freeze_and_unfreeze_preserves_plugin_and_audio() {
 fn web_studio_choose_plugin_fallback_and_native_only_refusal() {
     let mut eng = WebEngine::new(48_000);
     let rpc = |eng: &mut WebEngine, req: &str| {
-        std::str::from_utf8(eng.handle_rpc(req))
-            .unwrap()
-            .to_owned()
+        std::str::from_utf8(eng.handle_rpc(req)).unwrap().to_owned()
     };
 
     // vst3:surge-xt resolves cleanly to its portable WASM fallback surge-xt-wasm
@@ -443,7 +447,11 @@ fn web_studio_scriptorium_qoa_clip_playback_zero_alloc_in_leyline() {
     let qoa_bytes = scriptorium_codec::qoa::encode_qoa(&[&samples, &samples], rate).unwrap();
 
     let mut eng = WebEngine::new(rate);
-    let loaded_frames = eng.studio().borrow_mut().load_clip_bytes(1, &qoa_bytes).unwrap();
+    let loaded_frames = eng
+        .studio()
+        .borrow_mut()
+        .load_clip_bytes(1, &qoa_bytes)
+        .unwrap();
     assert_eq!(loaded_frames, 2_048);
 
     assert!(eng.play(220.0));
@@ -469,9 +477,7 @@ fn web_studio_scriptorium_qoa_clip_playback_zero_alloc_in_leyline() {
 fn web_studio_procession_timeline_region_gating() {
     let mut eng = WebEngine::new(48_000);
     let rpc = |eng: &mut WebEngine, req: &str| {
-        std::str::from_utf8(eng.handle_rpc(req))
-            .unwrap()
-            .to_owned()
+        std::str::from_utf8(eng.handle_rpc(req)).unwrap().to_owned()
     };
 
     // 1 bar at 240 bpm / 48 kHz = 48_000 frames (4 beats = 1.0s)
@@ -538,9 +544,7 @@ fn web_studio_midi_polyphonic_note_on_off_zero_alloc() {
 fn web_studio_audio_record_and_commit_to_track() {
     let mut eng = WebEngine::new(48_000);
     let rpc = |eng: &mut WebEngine, req: &str| {
-        std::str::from_utf8(eng.handle_rpc(req))
-            .unwrap()
-            .to_owned()
+        std::str::from_utf8(eng.handle_rpc(req)).unwrap().to_owned()
     };
 
     let armed = rpc(
