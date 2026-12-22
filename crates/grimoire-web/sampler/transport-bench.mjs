@@ -1,5 +1,6 @@
 // Optional offline diagnostic. Run node transport-bench.mjs after a release WASM build.
-// One synth and one drum node rendered serially. Excludes browser mixing, I/O and startup.
+// The default mixes one synth and one drum. --dense measures 16-note synth tracks.
+// Excludes browser mixing, I/O and startup.
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
@@ -7,7 +8,9 @@ import { performance } from 'node:perf_hooks';
 const target = process.env.CARGO_TARGET_DIR || 'target';
 const binary = await readFile(target + '/wasm32-unknown-unknown/release/grimoire_web_sampler.wasm');
 const module = await WebAssembly.compile(binary);
-const quantum = 128, bpm = 123.45, warmup = 1024, blocks = 8192;
+const dense = process.argv.includes('--dense');
+const quantum = 128, bpm = 123.45;
+const warmup = dense ? 512 : 1024, blocks = dense ? 2048 : 8192;
 const check = ok => { if (!ok) throw Error('WASM transport or render failed'); };
 
 // Generated mono 16-bit kick, 150 ms at the output rate.
@@ -44,24 +47,31 @@ function track(rate, beats, synth) {
     0.004, 0.1, 0.6, 0.08, 0.25, 4, 3));
   else loadDrum(api, rate);
   check(api.transport_plan(bpm, beats, beats));
-  const keys = synth ? [36, 43, 48, 51, 55, 58, 62, 67] : [60];
+  const keys = dense ? Array.from({length:16}, (_, i) => 48 + 2 * i)
+    : synth ? [36, 43, 48, 51, 55, 58, 62, 67] : [60];
   for (let beat = 0; beat < beats; beat += synth ? 0.5 : 0.25) {
-    for (const key of keys) check(api.transport_note(key, 0.8, beat, synth ? 0.45 : 0.1));
+    for (const key of keys) check(api.transport_note(key, dense ? 0.72 : 0.8, beat, dense ? 0.44 : synth ? 0.45 : 0.1));
   }
   check(api.transport_finalize());
   check(api.transport_start(0, 0));
   return api;
 }
 
-function measure(rate, beats) {
-  const synth = track(rate, beats, true), drum = track(rate, beats, false);
-  const memory = () => (synth.memory.buffer.byteLength + drum.memory.buffer.byteLength) / 1024;
+function measure(rate, beats, tracks = 2) {
+  const nodes = Array.from({length: tracks}, (_, i) => {
+    const synth = dense || i === 0;
+    const api = track(rate, beats, synth);
+    return { api, synth };
+  });
+  const memory = () => nodes.reduce((sum, {api}) => sum + api.memory.buffer.byteLength, 0) / 1024;
   const times = new Float64Array(blocks);
   const budgetUs = quantum * 1e6 / rate;
   let frame = 0;
   function render() {
-    check(synth.transport_process(frame) && synth.synth_render(frame));
-    check(drum.transport_process(frame) && drum.render());
+    for (let i = 0; i < nodes.length; ++i) {
+      const {api, synth} = nodes[i];
+      check(api.transport_process(frame) && (synth ? api.synth_render(frame) : api.render()));
+    }
     frame += quantum;
   }
   for (let i = 0; i < warmup; i++) render();
@@ -75,12 +85,15 @@ function measure(rate, beats) {
   const { user, system } = process.cpuUsage(start);
   times.sort();
   const us = q => +times[Math.ceil(q * blocks) - 1].toFixed(2);
-  return { rate, meter: beats === 3 ? '3/4' : '7/8', budgetUs: +budgetUs.toFixed(2),
+  return { rate, tracks, meter: beats === 3 ? '3/4' : '7/8', budgetUs: +budgetUs.toFixed(2),
     p50Us: us(0.5), p99Us: us(0.99), maxUs: us(1), overBudget: times.filter(t => t > budgetUs).length,
     processCpuMs: (user + system) / 1000, wasmKiB: memory(), growthKiB: memory() - initialKiB };
 }
 
 console.log('Offline WASM only. Timings vary with host load and provide no real-time or hardware guarantee.');
-console.log({ node: process.version, host: process.platform + '/' + process.arch, quantum, bpm, warmup, blocks,
+console.log({ node: process.version, host: process.platform + '/' + process.arch, quantum, bpm, warmup, blocks, dense,
   wasmSha256: createHash('sha256').update(binary).digest('hex') });
-console.table([44100, 48000].flatMap(rate => [3.5, 3].map(beats => measure(rate, beats))));
+const rows = dense
+  ? [48000, 96000].flatMap(rate => [16, 32, 64].map(count => measure(rate, 3.5, count)))
+  : [44100, 48000].flatMap(rate => [3.5, 3].map(beats => measure(rate, beats)));
+console.table(rows);

@@ -4,7 +4,7 @@ A small independent WASM target for the browser host. Scriptorium decodes the au
 
 ## Build and check
 
-Check out the three repositories as siblings. This adapter was verified with [Cantrips 9a2ece9](https://github.com/signalsandsorcery/cantrips-audio-dsp/commit/9a2ece92ec07fac073b2a566895821f66172aacf) and [Scriptorium d74e510](https://github.com/signalsandsorcery/scriptorium-audio-media/commit/d74e510dd718389f8c87b694ec96a68b8d2f8448). The adapter also uses grimoire-core and grimoire-rpc in this repository, including the pinned Orrery dependency. The path dependencies use the local checkouts.
+Check out the three repositories as siblings. This adapter was verified with Cantrips `fc1ed5158f289e590e447181431116e0b6b8ed69` and [Scriptorium d74e510](https://github.com/signalsandsorcery/scriptorium-audio-media/commit/d74e510dd718389f8c87b694ec96a68b8d2f8448). The adapter also uses grimoire-core and grimoire-rpc in this repository, including the pinned Orrery dependency. The path dependencies use the local checkouts.
 
 ```sh
 cd grimoire-daw-engine/crates/grimoire-web/sampler
@@ -13,6 +13,7 @@ cargo test --locked
 cargo build --release --locked --target wasm32-unknown-unknown
 node --test sampler.test.mjs synth.test.mjs transport.test.mjs
 node transport-bench.mjs
+node transport-bench.mjs --dense
 ```
 
 Serve `worklet.js` and `target/wasm32-unknown-unknown/release/grimoire_web_sampler.wasm` from the same secure origin as the app. Use the MIME type `application/wasm`.
@@ -69,7 +70,10 @@ command until it is sent, while an already launched loop keeps running.
 
 The Node tests include independent integer-frame expectations for ten minutes
 of 7/8 at 44.1 and 48 kHz. The optional benchmark times two warmed WASM instances
-playing eight-note chords and drum hits. It excludes browser mixing, message
+playing eight-note chords and drum hits. The dense mode measures 16, 32 and
+64 simultaneous synth tracks at 48 and 96 kHz, each playing 16-note chords
+with vibrato. Compare the p99 and maximum block time with the budget and
+check the number of overruns. Both modes exclude browser mixing, message
 handling, device latency and hardware underruns.
 
 ## Node setup and one-shot preview
