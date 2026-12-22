@@ -1,6 +1,8 @@
 name: ci
+# A pull request runs once: pushes run on main only.
 on:
   push:
+    branches: [main]
   pull_request:
 permissions:
   contents: read
@@ -71,8 +73,8 @@ jobs:
       # The two browser modules and everything they depend on.
       - run: cargo build --locked --target wasm32-unknown-unknown -p grimoire-web -p familiar-gain-wasm
   # crates/grimoire-web/sampler is its own small workspace: the engine a browser client loads when it does not ship
-  # the full one. This job builds it the way its README says and prints what the file exports, so a client can see
-  # which engine functions a given commit provides.
+  # the full one. This job builds it the way its README says, prints what the file exports and checks that against
+  # exports.txt, so a client can rely on the functions a commit provides.
   sampler:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -89,7 +91,8 @@ jobs:
           # Keep folder names out of the file: without this, panic messages carry the full path of every source file.
           RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$(cd ../../../.. && pwd)=/src" \
             cargo build --release --locked --target wasm32-unknown-unknown
-      - name: Exported functions
+      # exports.txt, beside the sampler, lists what a client may call. A name missing from the file fails the job.
+      - name: Exports
         working-directory: crates/grimoire-web/sampler
         run: |
           wasm=target/wasm32-unknown-unknown/release/grimoire_web_sampler.wasm
@@ -97,18 +100,28 @@ jobs:
           node -e '
             const fs = require("fs");
             const module = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
-            const names = WebAssembly.Module.exports(module)
-              .filter((e) => e.kind === "function")
-              .map((e) => e.name)
-              .sort();
-            console.log(names.length + " exported functions:");
-            for (const name of names) console.log("  " + name);
-            const transport = names.filter((n) => n.startsWith("transport_"));
-            console.log(transport.length + " transport functions");
-            if (!names.includes("transport_clip_beats")) {
-              console.log("::warning::transport_clip_beats is not exported: a client that follows the clip playhead cannot use this build");
-            }
-          ' "$wasm"
+            for (const e of WebAssembly.Module.exports(module)) console.log(e.name);
+          ' "$wasm" | LC_ALL=C sort >"$RUNNER_TEMP/exports"
+          echo "$(wc -l <"$RUNNER_TEMP/exports" | tr -d ' ') exports:"
+          sed 's/^/  /' "$RUNNER_TEMP/exports"
+          grep -v -e '^#' -e '^$' exports.txt | LC_ALL=C sort >"$RUNNER_TEMP/listed"
+          missing=$(LC_ALL=C comm -13 "$RUNNER_TEMP/exports" "$RUNNER_TEMP/listed")
+          unlisted=$(LC_ALL=C comm -23 "$RUNNER_TEMP/exports" "$RUNNER_TEMP/listed")
+          if [ -n "$unlisted" ]; then
+            echo "exported but not in exports.txt (add each name there in the change that adds the function):"
+            echo "$unlisted" | sed 's/^/  /'
+            exit 1
+          fi
+          [ -n "$missing" ] || { echo "every name in exports.txt is exported"; exit 0; }
+          echo "in exports.txt but not exported:"
+          echo "$missing" | sed 's/^/  /'
+          # The transport functions arrive with src/transport.rs. Until that file is here, their absence is a
+          # warning; from then on any missing name fails.
+          if [ ! -f src/transport.rs ] && ! echo "$missing" | grep -q -v '^transport_'; then
+            echo "::warning::$(echo "$missing" | wc -l | tr -d ' ') transport functions are not exported yet: src/transport.rs is not in this commit"
+            exit 0
+          fi
+          exit 1
       - name: No local folder names in the file
         working-directory: crates/grimoire-web/sampler
         run: |
