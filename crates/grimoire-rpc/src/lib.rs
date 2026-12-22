@@ -6,6 +6,8 @@
 #![deny(missing_docs)]
 #![deny(clippy::print_stderr, clippy::print_stdout)]
 
+pub mod scenes;
+
 use std::collections::BTreeMap;
 
 use grimoire_core::{CoreCommand, CoreError, GrimoireCore, PluginHost, ProjectId, WorkBudget};

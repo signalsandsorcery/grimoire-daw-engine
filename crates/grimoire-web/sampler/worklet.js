@@ -1,30 +1,49 @@
-// One preloaded sound or key-mapped instrument per node. Deliver absolute
+// One preloaded sound, key-mapped instrument or synth per node. Deliver absolute
 // frame times, independent of the control thread's timer resolution.
+function initSynth(api, preset) {
+  const wave = ['sine', 'triangle', 'sawtooth', 'square'];
+  const filter = ['lowpass', 'bandpass', 'highpass'];
+  return api.synth_init(sampleRate, wave.indexOf(preset.osc1Type), wave.indexOf(preset.osc2Type),
+    preset.osc2DetuneCents, preset.osc2OctaveOffset, preset.osc2Mix,
+    filter.indexOf(preset.filterType), preset.filterFreqHz, preset.filterQ, preset.filterEnvAmountHz,
+    preset.attack, preset.decay, preset.sustain, preset.release, preset.gain,
+    preset.vibratoHz ?? 0, preset.vibratoDepthCents ?? 0);
+}
+
 class GrimoireSampler extends AudioWorkletProcessor {
-  constructor({ processorOptions: { module, drums, zones, notes = [] } }) {
+  constructor({ processorOptions: { module, drums, zones = [], synth, notes = [] } }) {
     super();
     this.alive = true;
     this.pending = [];
     this.head = 0;
     const api = new WebAssembly.Instance(module).exports;
-    if (!api.init(sampleRate, drums ? 1 : 0)) throw Error('Unsupported sample rate');
-    for (const { low, root, high, bytes } of zones) {
-      const ptr = api.input(bytes.byteLength);
-      if (!ptr) throw Error('Sample exceeds input limit');
-      new Uint8Array(api.memory.buffer, ptr, bytes.byteLength).set(new Uint8Array(bytes));
-      if (!api.add_zone(low, root, high)) throw Error('Invalid or overlapping sample zone');
-    }
     this.api = api;
-    const ptr = api.render();
-    if (!ptr) throw Error('Sampler initialization failed');
-    this.pcm = new Float32Array(api.memory.buffer, ptr, 256);
+    this.synth = !!synth;
+    if (this.synth) {
+      if (drums || zones.length) throw Error('Cannot mix samples and synth in one node');
+      const ptr = initSynth(api, synth);
+      if (!ptr) throw Error('Invalid synth preset');
+      this.pcm = new Float32Array(api.memory.buffer, ptr, 128);
+    } else {
+      if (!api.init(sampleRate, drums ? 1 : 0)) throw Error('Unsupported sample rate');
+      for (const { low, root, high, bytes } of zones) {
+        const ptr = api.input(bytes.byteLength);
+        if (!ptr) throw Error('Sample exceeds input limit');
+        new Uint8Array(api.memory.buffer, ptr, bytes.byteLength).set(new Uint8Array(bytes));
+        if (!api.add_zone(low, root, high)) throw Error('Invalid or overlapping sample zone');
+      }
+      const ptr = api.render();
+      if (!ptr) throw Error('Sampler initialization failed');
+      this.pcm = new Float32Array(api.memory.buffer, ptr, 256);
+    }
     this.drums = drums;
     this.enqueue(notes);
     this.port.onmessage = ({ data }) => {
       if (data.type === 'notes') this.enqueue(data.notes);
       if (data.type === 'reset' || data.type === 'dispose') {
         this.pending.length = this.head = 0;
-        api.reset();
+        if (this.synth) api.synth_reset();
+        else api.reset();
         if (data.type === 'dispose') this.alive = false;
       }
     };
@@ -32,6 +51,15 @@ class GrimoireSampler extends AudioWorkletProcessor {
   }
 
   enqueue(notes) {
+    if (this.synth) {
+      for (const {id, key, velocity, frame, end} of notes) {
+        if (Number.isInteger(id) && id >= 0 && id <= 0xffffffff &&
+            Number.isInteger(key) && key >= 0 && key <= 127) {
+          this.api.synth_schedule(id, key, velocity, frame, end);
+        }
+      }
+      return;
+    }
     const pending = this.pending.slice(this.head);
     for (const note of notes) {
       if (pending.length >= 4096) break;
@@ -51,6 +79,12 @@ class GrimoireSampler extends AudioWorkletProcessor {
     if (!this.alive) return false;
     const [left, right] = outputs[0];
     if (!right || left.length !== 128) return false;
+    if (this.synth) {
+      if (!this.api.synth_render(currentFrame)) return false;
+      left.set(this.pcm);
+      right.set(this.pcm);
+      return true;
+    }
     while (this.head < this.pending.length) {
       const e = this.pending[this.head];
       if (e.frame >= currentFrame + 128) break;

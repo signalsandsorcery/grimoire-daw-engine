@@ -4,6 +4,9 @@ use cantrips::sampler::{Envelope, Note, NoteId, Pool, SamplerConfig, Source, Vel
 use scriptorium_codec::{Decoded, SliceSource, decode, parse_header};
 use std::{cell::RefCell, rc::Rc};
 
+mod control;
+mod synth;
+
 const BLOCK: usize = 128;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PCM: usize = 16 * 1024 * 1024;

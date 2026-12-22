@@ -49,18 +49,8 @@ pub struct WebTrack {
     pub clip_cursor: usize,
 }
 
-/// A launchable scene selecting which tracks are active.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WebScene {
-    /// Scene identifier.
-    pub id: u32,
-    /// Scene name.
-    pub name: String,
-    /// Track IDs enabled when this scene is launched.
-    pub active_tracks: Vec<u32>,
-    /// Whether this scene is currently active.
-    pub launched: bool,
-}
+/// A launchable scene using the numeric Studio handle space.
+pub type WebScene = grimoire_core::scenes::Scene<u32, u32>;
 
 const MAX_RECORD_FRAMES: usize = 48_000 * 10;
 
@@ -379,18 +369,7 @@ impl StudioSession {
 
     /// Launches `scene_id`, muting tracks not listed in the scene and unmuting listed tracks.
     pub fn launch_scene(&mut self, scene_id: u32) -> Result<(), CoreError> {
-        let active = self
-            .scenes
-            .iter()
-            .find(|s| s.id == scene_id)
-            .map(|s| s.active_tracks.clone())
-            .ok_or_else(|| CoreError::Unsupported {
-                reason: format!("unknown scene {scene_id}"),
-            })?;
-
-        for scene in &mut self.scenes {
-            scene.launched = scene.id == scene_id;
-        }
+        let active = grimoire_core::scenes::launch(&mut self.scenes, &scene_id)?;
         for track in &mut self.tracks {
             track.muted = !active.contains(&track.id);
         }

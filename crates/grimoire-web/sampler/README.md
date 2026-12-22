@@ -1,20 +1,32 @@
-# Grimoire Web sampler
+# Grimoire Web sampler, synth and scene control
 
 A small independent WASM target for the browser host. Scriptorium decodes the audio, Cantrips owns the voice pool and resampling, and an AudioWorklet delivers stereo PCM. No native host, filesystem, plug-in scan or engine server is required.
 
 ## Build and check
 
-Check out the three repositories as siblings. This adapter was verified with [Cantrips 7cca46b](https://github.com/signalsandsorcery/cantrips-audio-dsp/commit/7cca46b24a6a3fa3d413a3f8bc65863e74ddd68d) and [Scriptorium d74e510](https://github.com/signalsandsorcery/scriptorium-audio-media/commit/d74e510dd718389f8c87b694ec96a68b8d2f8448). The independent workspace resolves only those two components and libm. The path dependencies use the local checkouts.
+Check out the three repositories as siblings. This adapter was verified with [Cantrips 9a2ece9](https://github.com/signalsandsorcery/cantrips-audio-dsp/commit/9a2ece92ec07fac073b2a566895821f66172aacf) and [Scriptorium d74e510](https://github.com/signalsandsorcery/scriptorium-audio-media/commit/d74e510dd718389f8c87b694ec96a68b8d2f8448). The adapter also uses grimoire-core and grimoire-rpc in this repository, including the pinned Orrery dependency. The path dependencies use the local checkouts.
 
 ```sh
 cd grimoire-daw-engine/crates/grimoire-web/sampler
 rustup target add wasm32-unknown-unknown
 cargo test --locked
 cargo build --release --locked --target wasm32-unknown-unknown
-node --test sampler.test.mjs
+node --test sampler.test.mjs synth.test.mjs
 ```
 
 Serve `worklet.js` and `target/wasm32-unknown-unknown/release/grimoire_web_sampler.wasm` from the same secure origin as the app. Use the MIME type `application/wasm`.
+
+## Control and synth
+
+Use a dedicated control instance for Grimoire JSON-RPC. Copy a UTF-8 request into the address returned by `rpc_input(length)` (up to 1 MiB, zero means refused). Read `rpc_length()` response bytes at the address from `rpc_dispatch()` before another call. Studio sends an ID-only snapshot on scene and track changes.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"studio.scene.launch","params":{"sceneId":"b","scenes":["a","b"],"tracks":[["kick","a"],["lead","b"]]}}
+```
+
+The result contains `activeTracks: ["lead"]`. Grimoire Core chooses scene membership separately from mute and solo. The snapshot adapter uses opaque strings while the full Web session uses numeric handles.
+
+For a synth node pass `processorOptions: {module, synth: preset}` using Studio's WebSynthPreset fields. Use the same note messages as for pitched instruments. Rust handles absolute frame timing, polyphony, detune, envelopes, vibrato and filtering. The Cantrips synth can also render native mono buffers directly. A synth node requires no sample bytes. Keep JSON parsing off the audio thread.
 
 ## Host contract
 
