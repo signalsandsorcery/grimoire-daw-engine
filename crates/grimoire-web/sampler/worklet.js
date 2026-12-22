@@ -19,6 +19,10 @@ class GrimoireSampler extends AudioWorkletProcessor {
     const api = new WebAssembly.Instance(module).exports;
     this.api = api;
     this.synth = !!synth;
+    this.running = false;
+    // Already-open preview clients can still hold the previous WASM module.
+    const transport = typeof api.transport_finalize === 'function';
+    if (transport && !api.transport_init(sampleRate, this.synth, !!drums)) throw Error('Transport initialization failed');
     if (this.synth) {
       if (drums || zones.length) throw Error('Cannot mix samples and synth in one node');
       const ptr = initSynth(api, synth);
@@ -40,14 +44,42 @@ class GrimoireSampler extends AudioWorkletProcessor {
     this.enqueue(notes);
     this.port.onmessage = ({ data }) => {
       if (data.type === 'notes') this.enqueue(data.notes);
+      if (data.type === 'plan') {
+        // Compile the complete clip outside process(). Once admitted, the
+        // renderer can repeat it indefinitely without another host message.
+        const { bpm, barBeats, loopBeats, notes, revision } = data;
+        let ok = transport && api.transport_plan(bpm, barBeats, loopBeats);
+        for (const n of notes) {
+          if (!ok) break;
+          ok = api.transport_note(n.pitch, n.velocity, n.startBeat, n.durationBeats);
+        }
+        if (ok) ok = api.transport_finalize();
+        this.prepared = ok ? revision : null;
+        this.port.postMessage({ type: 'prepared', revision, ok: !!ok });
+      }
+      if (data.type === 'launch' && this.prepared === data.revision) {
+        this.prepared = null;
+        const launch = data.tempoOnly ? api.transport_tempo : api.transport_start;
+        if (!launch(data.frame, data.beat)) {
+          this.port.postMessage({ type: 'transport-error', revision: data.revision });
+          return;
+        }
+        this.running = true;
+        if (currentFrame > data.frame) {
+          this.port.postMessage({ type: 'late', frames: currentFrame - data.frame });
+        }
+      }
       if (data.type === 'reset' || data.type === 'dispose') {
         this.pending.length = this.head = 0;
-        if (this.synth) api.synth_reset();
+        this.prepared = null;
+        this.running = false;
+        if (transport) api.transport_clear();
+        else if (this.synth) api.synth_reset();
         else api.reset();
         if (data.type === 'dispose') this.alive = false;
       }
     };
-    this.port.postMessage({ type: 'ready' });
+    this.port.postMessage({ type: 'ready', transport: Number(transport) });
   }
 
   enqueue(notes) {
@@ -79,6 +111,11 @@ class GrimoireSampler extends AudioWorkletProcessor {
     if (!this.alive) return false;
     const [left, right] = outputs[0];
     if (!right || left.length !== 128) return false;
+    if (this.running && !this.api.transport_process(currentFrame)) {
+      this.running = false;
+      this.api.transport_clear();
+      this.port.postMessage({ type: 'transport-error' });
+    }
     if (this.synth) {
       if (!this.api.synth_render(currentFrame)) return false;
       left.set(this.pcm);

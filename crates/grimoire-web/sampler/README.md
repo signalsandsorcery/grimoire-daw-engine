@@ -1,4 +1,4 @@
-# Grimoire Web sampler, synth and scene control
+# Grimoire Web transport, sampler, synth and scene control
 
 A small independent WASM target for the browser host. Scriptorium decodes the audio, Cantrips owns the voice pool and resampling, and an AudioWorklet delivers stereo PCM. No native host, filesystem, plug-in scan or engine server is required.
 
@@ -11,7 +11,8 @@ cd grimoire-daw-engine/crates/grimoire-web/sampler
 rustup target add wasm32-unknown-unknown
 cargo test --locked
 cargo build --release --locked --target wasm32-unknown-unknown
-node --test sampler.test.mjs synth.test.mjs
+node --test sampler.test.mjs synth.test.mjs transport.test.mjs
+node transport-bench.mjs
 ```
 
 Serve `worklet.js` and `target/wasm32-unknown-unknown/release/grimoire_web_sampler.wasm` from the same secure origin as the app. Use the MIME type `application/wasm`.
@@ -28,7 +29,50 @@ The result contains `activeTracks: ["lead"]`. Grimoire Core chooses scene member
 
 For a synth node pass `processorOptions: {module, synth: preset}` using Studio's WebSynthPreset fields. Use the same note messages as for pitched instruments. Rust handles absolute frame timing, polyphony, detune, envelopes, vibrato and filtering. The Cantrips synth can also render native mono buffers directly. A synth node requires no sample bytes. Keep JSON parsing off the audio thread.
 
-## Host contract
+## Looping playback
+
+The Web host supplies a whole clip to each AudioWorklet. The shared Rust
+`grimoire_core::transport::ClipTransport` converts absolute score positions into
+integer sample frames. Web Audio supplies `currentFrame` for each 128-frame block.
+The host never has to refill a lookahead queue for a repeating clip.
+
+1. Wait for `{type: 'ready', transport: 1}`. Send one `plan` message per changed
+   voice with a new revision, BPM, quarter notes per bar, loop length in quarter
+   notes and a list of gates. Use a positive loop length for trailing rests or
+   zero to infer whole bars. Send the same BPM to all voices.
+2. Wait for `prepared` with the matching revision and `ok: true` from every
+   changed voice. Choose one future block boundary in the context's frame domain.
+   Send each voice `launch` with this frame, the corresponding absolute beat and
+   the prepared revision. Use `tempoOnly: true` for continuous tempo changes.
+   Unchanged clips then keep their voices, and held gates keep their musical ends.
+3. Send `reset` to silence and invalidate a pending plan. For seeks, prepare again
+   and launch at the new beat. Pitched notes still held there restart for their
+   remaining duration. Drums skip past hits. Send `dispose` before retiring a node.
+
+```js
+node.port.postMessage({
+  type: 'plan', revision: 1, bpm: 123.45, barBeats: 3.5, loopBeats: 7,
+  notes: [{ pitch: 60, velocity: 0.8, startBeat: 0, durationBeats: 0.5 }],
+});
+// After every node acknowledges revision 1, compute this once for the group.
+const frame = Math.ceil((ctx.currentTime + 0.03) * ctx.sampleRate / 128) * 128;
+node.port.postMessage({ type: 'launch', revision: 1, frame, beat: 0 });
+```
+
+Times use 960,000,000 ticks per quarter note and millionths of a BPM.
+Round each absolute position to the nearest frame with ties forward. Each block
+owns `[currentFrame, currentFrame + 128)`. Releases precede retriggers at the
+same frame, and coincident attacks keep submission order. Plans accept up to
+4,096 notes. A rejected plan, render error or late command is reported to the
+host. A late command skips elapsed attacks. A stalled UI can delay a new
+command until it is sent, while an already launched loop keeps running.
+
+The Node tests include independent integer-frame expectations for ten minutes
+of 7/8 at 44.1 and 48 kHz. The optional benchmark times two warmed WASM instances
+playing eight-note chords and drum hits. It excludes browser mixing, message
+handling, device latency and hardware underruns.
+
+## Node setup and one-shot preview
 
 Register the processor once per audio context. Create one node per active instrument and reuse it. A drum track has one zone covering 0 through 127. Pitched tracks can provide up to 32 disjoint inclusive zones. Each zone contains a complete WAV in an ArrayBuffer or Uint8Array, with a maximum of 4 MiB per input and 16 MiB decoded per node. Prepare before transport starts. Decoding happens during node setup, so creating large nodes during playback can interrupt other audio.
 
@@ -49,4 +93,4 @@ node.port.onmessage = ({data}) => {
 };
 ```
 
-Use unique unsigned 32-bit note IDs, MIDI keys, normalized velocities and absolute integer frames. Drums ignore pitch and note-off. Pitched notes transpose relative to the zone root and release at the end frame. Use a short scheduling lookahead. The queue caps pending events at 4096. Send `{type: 'reset'}` on stop or seek and `{type: 'dispose'}` before disconnecting a retired node. The processor supports 128-frame render quanta, 16 voices and output rates between 8 and 192 kHz. Handle processor errors in the host.
+Use unique unsigned 32-bit note IDs, MIDI keys, normalized velocities and absolute integer frames. Drums ignore pitch and note-off. Pitched notes transpose relative to the zone root and release at the end frame. Use these absolute-frame messages for individual auditions. Use the clip protocol for transport. The queue caps pending events at 4096. Send `{type: 'reset'}` on stop or seek and `{type: 'dispose'}` before disconnecting a retired node. The processor supports 128-frame render quanta, 16 voices and output rates between 8 and 192 kHz. Handle processor errors in the host.

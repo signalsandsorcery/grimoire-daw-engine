@@ -6,6 +6,7 @@ use std::{cell::RefCell, rc::Rc};
 
 mod control;
 mod synth;
+mod transport;
 
 const BLOCK: usize = 128;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
