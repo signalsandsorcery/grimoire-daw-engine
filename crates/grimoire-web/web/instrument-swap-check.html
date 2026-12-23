@@ -1,0 +1,111 @@
+<!doctype html>
+<!-- Browser check for Worker-rendered web instruments and glitch-free preset changes (MIT).
+     Needs a cross-origin-isolated server (COOP: same-origin, COEP: require-corp). Press Run: plays preset A with
+     a held note, changes to preset B while the note is held, then reports underruns and clicks.
+     Query: register (instrument registration module), wasm, ring (Aethergate render-ring.js), id, a, b. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Instrument swap check</title>
+  <style>
+    body { font: 14px system-ui, sans-serif; margin: 2rem; }
+    pre { background: #f4f4f4; padding: 1rem; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h1>Instrument swap check</h1>
+  <p><button id="run">Run</button> <span id="status">idle</span></p>
+  <pre id="report"></pre>
+  <script type="module">
+    import { WorkerInstrumentHost } from "./instrument-host.js";
+
+    const q = new URLSearchParams(location.search);
+    const abs = (p) => new URL(p, location.href).href;
+    const register = abs(q.get("register") || "/plugins/surge_headless.worklet.mjs");
+    const wasmUrl = abs(q.get("wasm") || "/plugins/surge_headless.wasm");
+    const ringUrl = abs(q.get("ring") || "/lib/render-ring.js");
+    const id = q.get("id") || "surge-xt";
+    const presetA = q.get("a") || "/patches/Keys/Church.fxp";
+    const presetB = q.get("b") || "/patches/Pads/Bell Pad.fxp";
+    const status = document.getElementById("status");
+    const out = document.getElementById("report");
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const fetchBuf = async (u) => {
+      const res = await fetch(u);
+      if (!res.ok) throw new Error(`${u}: HTTP ${res.status}`);
+      return res.arrayBuffer();
+    };
+    const finish = (pass, report) => {
+      status.textContent = pass ? "PASS" : "FAIL";
+      document.title = `Instrument swap check: ${pass ? "PASS" : "FAIL"}`;
+      out.textContent = JSON.stringify(report, null, 2);
+    };
+
+    document.getElementById("run").onclick = async () => {
+      status.textContent = "running";
+      try {
+        if (!crossOriginIsolated) throw new Error("page is not cross-origin isolated (COOP/COEP headers missing)");
+        const ring = await import(ringUrl);
+        const ctx = new AudioContext({ sampleRate: 48000 });
+        await ctx.audioWorklet.addModule(ringUrl);
+        await ctx.audioWorklet.addModule("./instrument-swap-check-processor.js");
+        const node = new AudioWorkletNode(ctx, "instrument-swap-check", { outputChannelCount: [2] });
+        node.connect(ctx.destination);
+        await ctx.resume();
+        const wasmModule = await WebAssembly.compileStreaming(fetch(wasmUrl));
+        const host = new WorkerInstrumentHost({
+          ring, ringUrl, port: node.port, workerUrl: abs("./instrument-worker.js"), slotUrl: abs("./instrument-slot.js"),
+          registerUrl: register, id, wasmModule, sampleRate: ctx.sampleRate,
+        });
+        const report = await new Promise(async (resolve, reject) => {
+          node.port.onmessage = (ev) => {
+            if (ev.data.type === "report") resolve(ev.data);
+            else host.handleMessage(ev.data);
+          };
+          try {
+            const a = await host.loadPreset(await fetchBuf(presetA));
+            const tA = ctx.currentTime;
+            host.noteOn(60, 110);
+            await sleep(1200);
+            const tSwap = ctx.currentTime;
+            const b = await host.loadPreset(await fetchBuf(presetB)); // the note is still held
+            await sleep(1500);
+            host.noteOff(60);
+            await sleep(300);
+            node.port.postMessage({ type: "report" });
+            Object.assign(host, { a, b, tA, tSwap });
+          } catch (e) {
+            reject(e);
+          }
+        });
+        const quantumS = 128 / ctx.sampleRate;
+        const at = (t) => Math.floor(t / quantumS);
+        const maxRms = (from, to) => Math.max(0, ...report.rms.slice(Math.max(0, from), to));
+        const aStart = at(host.tA);
+        const swapQ = at(host.tSwap);
+        const result = {
+          crossOriginIsolated,
+          sourceInfo: host.a.sourceInfo,
+          presetLoadMs: { a: +host.a.presetLoadMs.toFixed(1), b: +host.b.presetLoadMs.toFixed(1) },
+          underruns: report.underruns,
+          underrunsAfterStart: Object.values(report.underruns).reduce((s, n) => s + n, 0),
+          maxSampleStep: +report.maxStep.toFixed(4),
+          nonFinite: report.nonFinite,
+          rmsA: +maxRms(aStart + 10, swapQ).toFixed(4),
+          rmsB: +maxRms(swapQ + 60, report.quanta).toFixed(4),
+          quanta: report.quanta,
+          baseLatencyMs: +(ctx.baseLatency * 1000).toFixed(1),
+        };
+        const pass =
+          result.underrunsAfterStart === 0 && result.nonFinite === 0 && result.rmsA > 0.01 && result.rmsB > 0.005 &&
+          result.maxSampleStep < 0.5;
+        host.dispose();
+        await ctx.close();
+        finish(pass, result);
+      } catch (e) {
+        finish(false, { error: String(e && e.stack ? e.stack : e) });
+      }
+    };
+  </script>
+</body>
+</html>
