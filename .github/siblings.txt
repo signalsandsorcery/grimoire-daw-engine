@@ -9,10 +9,10 @@
 # `cargo update -p <crate>` if the sibling's own dependencies changed (here and in crates/grimoire-web/sampler, which
 # has its own Cargo.lock).
 
-cantrips-audio-dsp a3bfe54713906ad00043d6c82095a44d9afda2c8
-familiar-plugin-sdk cbd2c23d9ec600a6e15cfaf769a9de9021e4e127
-leyline-audio-graph 9e031bddeb781382844a14bbe0fabd02d69147e8
-procession-timeline-engine 16fd14b5cdae01f480a8647aeaeadc7ff9cd2874
-scriptorium-audio-media 7a25275c1b013c6f574ae9c7805afe1a29c2b5a2
-summoner-plugin-host ce9e5aad24cdad3bc5ce52375743b0dbe8122027
-tapestry-session-model fdfa8345ef7b36ab4eae236a52a91e416fb1c1ad
+cantrips-audio-dsp 4fba09b596c656e842ee608cf2e8ad07c67e6b3d
+familiar-plugin-sdk 6ce074a88fe798ee1f87202b06f1405006e9b813
+leyline-audio-graph 7b2c2477ee077c18da8dcd2097ed58adf789c3d5
+procession-timeline-engine 581796de122ff4ab8bf1377a7bcaec0299617b02
+scriptorium-audio-media 0f67358dcf6435e9c729909cd0af58cf495c15b6
+summoner-plugin-host 28fee86ef40b3e0e1cea64253d549d2c6dd886ca
+tapestry-session-model b57da0322f688f5031d3e37062f8441d38e1b5ad
