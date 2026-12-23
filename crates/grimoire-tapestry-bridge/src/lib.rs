@@ -1,5 +1,5 @@
 //! `grimoire-tapestry-bridge`: Tier 2 adapter bridging [`grimoire_core::GrimoireCore`]
-//! split storage transactions (`S-1027` §4) to [`tapestry_store::Store`] / [`tapestry_opfs::OpfsSlabIo`].
+//! split storage transactions to [`tapestry_store::Store`] / [`tapestry_opfs::OpfsSlabIo`].
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 #![deny(clippy::print_stderr, clippy::print_stdout)]
