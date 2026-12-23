@@ -486,15 +486,75 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
     assert_eq!(st, 200);
     assert_eq!(chosen["result"]["pluginId"], "surge-xt-wasm");
 
-    let (st, frz) = json_req(
+    // surge-xt-wasm is a web instrument: its presets are kept, and the browser renders its freeze.
+    let (st, preset) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{pid}/tools/execute"),
+        "user_local_steve",
+        Some(
+            json!({ "method": "choose_preset", "params": { "trackId": 1, "presetId": "factory/pads/bell-pad" } }),
+        ),
+    );
+    assert_eq!(st, 200);
+    assert_eq!(preset["result"]["presetId"], "factory/pads/bell-pad");
+    let (st, _) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{pid}/tools/execute"),
+        "user_local_steve",
+        Some(json!({ "method": "choose_preset", "params": { "trackId": 2, "presetId": "x" } })),
+    );
+    assert_eq!(st, 400, "track 2 plays familiar:gain, which has no presets");
+
+    let (st, refused) = json_req(
         addr,
         "POST",
         &format!("/api/v1/projects/{pid}/tools/execute"),
         "user_local_steve",
         Some(json!({ "method": "freeze_track", "params": { "trackId": 1 } })),
     );
+    assert_eq!(st, 400, "{refused}");
+
+    let stem: Vec<f32> = (0..4_800)
+        .map(|i| 0.4 * (i as f32 * 220.0 / 48_000.0 * std::f32::consts::TAU).sin())
+        .collect();
+    let stem_qoa = qoa::encode_qoa(&[&stem, &stem], 48_000).unwrap();
+    let stem_sha = sha256_hex(&stem_qoa);
+    let (st, _, _) = http_req(
+        addr,
+        "PUT",
+        &format!("/api/v1/blobs/{stem_sha}?ext=qoa&kind=track_freeze"),
+        &[("x-dev-user-id", "user_local_steve")],
+        &stem_qoa,
+    );
+    assert_eq!(st, 200);
+    let (st, frz) = json_req(
+        addr,
+        "POST",
+        &format!("/api/v1/projects/{pid}/tools/execute"),
+        "user_local_steve",
+        Some(
+            json!({ "method": "freeze_track", "params": { "trackId": 1, "blobSha256": stem_sha } }),
+        ),
+    );
     assert_eq!(st, 200);
     assert_eq!(frz["result"]["frozen"], true);
+    assert_eq!(frz["result"]["blobSha256"], stem_sha);
+
+    let (st, project) = json_req(
+        addr,
+        "GET",
+        &format!("/api/v1/projects/{pid}"),
+        "user_local_steve",
+        None,
+    );
+    assert_eq!(st, 200);
+    let tracks = project["mixerGraph"]["tracks"]
+        .as_array()
+        .or_else(|| project["mixer_graph"]["tracks"].as_array())
+        .unwrap_or_else(|| panic!("tracks in {project}"));
+    assert_eq!(tracks[0]["preset_id"], "factory/pads/bell-pad", "{project}");
 
     let (st, unfrz) = json_req(
         addr,

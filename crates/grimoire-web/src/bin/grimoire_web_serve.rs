@@ -156,6 +156,9 @@ fn handle_client(
         "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     );
+    if env::var_os("GRIMOIRE_WEB_LOG").is_some() {
+        eprintln!("{status} {target} ({} bytes)", body.len());
+    }
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.write_all(&body);
 }

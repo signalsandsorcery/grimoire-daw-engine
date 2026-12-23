@@ -460,13 +460,28 @@ impl WebEngine {
     /// Commits the current Studio session parameters to `Tapestry` OPFS storage via split-tx ack.
     pub fn save_snapshot(&mut self) -> Result<u64, String> {
         let expected = self.rpc.core_mut().project_revision();
+        // Each track's plugin and preset, so a reopened session loads the same sounds.
+        let tracks: Vec<serde_json::Value> = self
+            .studio
+            .borrow()
+            .tracks
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "trackId": t.id,
+                    "pluginId": t.plugin_id,
+                    "presetId": t.preset_id,
+                })
+            })
+            .collect();
         let payload = format!(
-            "{{\"gain\":{},\"muted\":{},\"eqHz\":{},\"delayMix\":{},\"toneHz\":{}}}",
+            "{{\"gain\":{},\"muted\":{},\"eqHz\":{},\"delayMix\":{},\"toneHz\":{},\"tracks\":{}}}",
             f32::from_bits(self.params.track_gain_bits.load(Ordering::Relaxed)),
             self.params.track_muted.load(Ordering::Relaxed),
             self.params.eq_freq(),
             self.params.delay_mix(),
             self.params.tone_hz(),
+            serde_json::Value::Array(tracks),
         )
         .into_bytes();
 
@@ -643,6 +658,34 @@ pub unsafe extern "C" fn grimoire_record_input(ptr: *const f32, frames: u32) {
     // SAFETY: caller guarantees `ptr` is valid for `frames` f32 elements.
     let samples = unsafe { core::slice::from_raw_parts(ptr, frames as usize) };
     let _ = with_engine(|e| e.studio.borrow_mut().record_input(samples));
+}
+
+/// Freezes `track_id` with `frames` frames of host-rendered stereo audio at `left` and `right` (a web instrument's
+/// offline render). Returns the frames kept, or `-1` (no engine, unknown track, no frames).
+///
+/// # Safety
+/// `left` and `right` must each be valid for reads of `frames` `f32` elements.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn grimoire_freeze_track_pcm(
+    track_id: u32,
+    left: *const f32,
+    right: *const f32,
+    frames: u32,
+) -> i32 {
+    if left.is_null() || right.is_null() || frames == 0 {
+        return -1;
+    }
+    // SAFETY: the caller guarantees both pointers are valid for `frames` f32 elements.
+    let (l, r) = unsafe {
+        (
+            core::slice::from_raw_parts(left, frames as usize),
+            core::slice::from_raw_parts(right, frames as usize),
+        )
+    };
+    match with_engine(|e| e.studio.borrow_mut().freeze_track_pcm(track_id, l, r)) {
+        Some(Ok(n)) => n as i32,
+        _ => -1,
+    }
 }
 
 /// Commits a `Tapestry` OPFS session snapshot and returns the committed revision (or `-1`).

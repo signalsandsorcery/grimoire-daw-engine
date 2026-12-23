@@ -139,6 +139,18 @@ export class WorkerInstrumentHost {
     }
   }
 
+  /**
+   * Fades the instrument out (the worklet's "instrumentStop") and drops any load still in flight; the Workers stop
+   * once the worklet reports their rings retired. A later loadPreset starts it again. Use it when the track is
+   * frozen or muted for good.
+   */
+  stop() {
+    this.generation++;
+    this.held.clear();
+    this.current = null;
+    this.o.port.postMessage({ type: "instrumentStop" });
+  }
+
   /** Stops every Worker; the worklet keeps whatever it holds silent once the rings close. */
   dispose() {
     for (const id of [...this.live.keys()]) this.retire(id);

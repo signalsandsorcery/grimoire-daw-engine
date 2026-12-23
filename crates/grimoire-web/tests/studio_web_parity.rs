@@ -605,3 +605,116 @@ fn web_studio_audio_record_and_commit_to_track() {
     }
     assert!(eng.last_peak() > 0.05 && eng.last_peak() <= 0.72);
 }
+
+#[test]
+fn a_surge_track_is_a_web_instrument_the_host_renders_and_freezes() {
+    let mut eng = WebEngine::new(48_000);
+    let rpc = |eng: &mut WebEngine, req: &str| -> serde_json::Value {
+        serde_json::from_slice(eng.handle_rpc(req)).unwrap()
+    };
+
+    // createTrack({ loadSynth: true }): the reply tells the browser where the instrument is.
+    let made = rpc(
+        &mut eng,
+        r#"{"jsonrpc":"2.0","id":1,"method":"studio.track.generate","params":{"name":"Surge XT","pluginId":"surge-xt-wasm"}}"#,
+    );
+    let track_id = made["result"]["trackId"].as_u64().unwrap();
+    let inst = &made["result"]["instrument"];
+    assert_eq!(inst["instrumentId"], "surge-xt", "{made}");
+    assert_eq!(inst["moduleUrl"], "/plugins/surge_headless.wasm");
+    assert_eq!(inst["registerUrl"], "/plugins/surge_headless.worklet.mjs");
+    assert_eq!(inst["presetManifestUrl"], "/patches/preset-manifest.json");
+
+    // The engine records preset choices; generations let the host drop stale loads.
+    for (id, generation) in [("factory/pads/bell-pad", 1), ("factory/keys/church", 2)] {
+        let chosen = rpc(
+            &mut eng,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"studio.track.choose_preset","params":{{"trackId":{track_id},"presetId":"{id}"}}}}"#
+            ),
+        );
+        assert_eq!(chosen["result"]["generation"], generation, "{chosen}");
+    }
+    let listed = rpc(
+        &mut eng,
+        r#"{"jsonrpc":"2.0","id":3,"method":"studio.track.list","params":{}}"#,
+    );
+    let t = listed["result"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["trackId"] == track_id)
+        .unwrap()
+        .clone();
+    assert_eq!(t["hostRendered"], true);
+    assert_eq!(t["presetId"], "factory/keys/church");
+
+    // The engine never renders a test tone for it: with only the Surge track enabled, playback is silent.
+    {
+        let mut st = eng.studio().borrow_mut();
+        for t in &mut st.tracks {
+            t.muted = u64::from(t.id) != track_id;
+        }
+    }
+    assert!(eng.play(220.0));
+    for _ in 0..8 {
+        eng.render(128);
+    }
+    assert!(eng.last_peak() < 1e-6, "peak {}", eng.last_peak());
+
+    // The engine cannot render its freeze; the host's offline render becomes the frozen stem.
+    let refused = rpc(
+        &mut eng,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"studio.track.freeze","params":{{"trackId":{track_id}}}}}"#
+        ),
+    );
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("web instrument"),
+        "{refused}"
+    );
+    let left: Vec<f32> = (0..4_800).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect();
+    let mut right = left.clone();
+    right[7] = f32::NAN;
+    let kept = unsafe {
+        grimoire_init(48_000);
+        grimoire_web::grimoire_freeze_track_pcm(99, left.as_ptr(), right.as_ptr(), 4_800)
+    };
+    assert_eq!(kept, -1, "unknown track");
+    let n = eng
+        .studio()
+        .borrow_mut()
+        .freeze_track_pcm(track_id as u32, &left, &right)
+        .unwrap();
+    assert_eq!(n, 4_800);
+    {
+        let st = eng.studio().borrow();
+        let t = st
+            .tracks
+            .iter()
+            .find(|t| u64::from(t.id) == track_id)
+            .unwrap();
+        assert!(t.frozen && t.frozen_audio.iter().all(|s| s.is_finite()));
+        assert_eq!(t.frozen_audio[7], 0.0, "a non-finite sample is silenced");
+    }
+    for _ in 0..8 {
+        eng.render(128);
+    }
+    assert!(
+        eng.last_peak() > 0.05,
+        "the frozen stem plays: {}",
+        eng.last_peak()
+    );
+
+    // The session snapshot keeps each track's plugin and preset.
+    eng.save_snapshot().unwrap();
+    let snap = eng.read_snapshot().unwrap();
+    assert!(
+        snap.contains(r#""presetId":"factory/keys/church""#),
+        "{snap}"
+    );
+    assert!(snap.contains(r#""pluginId":"surge-xt-wasm""#), "{snap}");
+}

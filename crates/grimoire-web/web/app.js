@@ -1,4 +1,6 @@
 import { formatTransport, linearToDbfs, meterFillRatio } from "/glyphwork.js";
+import { WorkerInstrumentHost } from "/instrument-host.js";
+import { IdbPresetCache, PresetLibrary } from "/instrument-presets.js";
 
 const playBtn = document.getElementById("playBtn");
 const stopBtn = document.getElementById("stopBtn");
@@ -71,6 +73,11 @@ async function ensureAudio() {
       appendLog("Tapestry OPFS split-tx committed revision " + msg.revision);
     } else if (msg.type === "rpc") {
       appendLog("RPC: " + msg.response);
+      settleRpc(msg.response);
+    } else if (msg.type === "instrumentRingRetired") {
+      if (surge.host) surge.host.handleMessage(msg);
+    } else if (msg.type === "frozenPcm") {
+      settleFreeze(msg);
     } else if (msg.type === "error") {
       appendLog("Worklet error: " + msg.message);
     }
@@ -167,6 +174,7 @@ saveSnapBtn.addEventListener("click", async () => {
       eqHz: Number(eqSlider.value),
       delayMix: Number(delaySlider.value),
       toneHz: Number(freqInput.value),
+      tracks: (await sendRpc("studio.track.list", {})).tracks,
     });
     const res = await callOpfs("write", snap);
     appendLog("Browser OPFS Worker wrote " + res.bytes + " bytes");
@@ -179,6 +187,9 @@ loadSnapBtn.addEventListener("click", async () => {
   try {
     const res = await callOpfs("read");
     appendLog("Browser OPFS Worker read: " + res.payload);
+    const saved = JSON.parse(res.payload);
+    const track = (saved.tracks || []).find((t) => t.pluginId === "surge-xt-wasm" && t.presetId);
+    if (track && surge.host && track.presetId !== surge.presetId) await choosePreset(track.presetId);
   } catch (err) {
     appendLog("Browser OPFS read note: " + err.message);
   }
@@ -197,6 +208,7 @@ midiBtn.addEventListener("click", async () => {
     input.onmidimessage = (m) => {
       const [status, key, vel] = m.data;
       const cmd = status & 0xf0;
+      if (surge.host) surge.host.midi(status, key, vel ?? 0);
       if (cmd === 0x90 && vel > 0) workletNode.port.postMessage({ type: "noteOn", key, velocity: vel });
       else if (cmd === 0x80 || (cmd === 0x90 && vel === 0)) workletNode.port.postMessage({ type: "noteOff", key });
     };
@@ -230,19 +242,193 @@ recArmBtn.addEventListener("click", async () => {
 recCommitBtn.addEventListener("click", () => sendRpc("studio.record.commit", { name: "Mic Take" }));
 
 let rpcId = 1;
+const pendingRpc = new Map(); // id -> { resolve, reject }
+
+/** Sends a studio JSON-RPC request to the engine; resolves with its result, rejects with its error. */
 async function sendRpc(method, params) {
   await ensureAudio();
+  const id = rpcId++;
+  const reply = new Promise((resolve, reject) => pendingRpc.set(id, { resolve, reject }));
   workletNode.port.postMessage({
     type: "rpc",
-    json: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method, params }),
+    json: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
   });
+  return reply;
 }
 
-genTrackBtn.addEventListener("click", () => sendRpc("studio.track.generate", { name: "Synth", toneHz: 330, pluginId: "familiar:gain" }));
+function settleRpc(text) {
+  let resp;
+  try {
+    resp = JSON.parse(text);
+  } catch {
+    return;
+  }
+  const waiter = pendingRpc.get(resp.id);
+  if (!waiter) return;
+  pendingRpc.delete(resp.id);
+  if (resp.error) waiter.reject(new Error(resp.error.message || JSON.stringify(resp.error)));
+  else waiter.resolve(resp.result);
+}
+
+// Buttons that do not use the reply: an engine error is already in the log.
+const quiet = (p) => p.catch(() => {});
+
+genTrackBtn.addEventListener("click", () => quiet(sendRpc("studio.track.generate", { name: "Synth", toneHz: 330, pluginId: "familiar:gain" })));
 createSceneBtn.addEventListener("click", async () => {
-  await sendRpc("studio.scene.create", { name: "Chorus", tracks: [1, 2] });
-  await sendRpc("studio.scene.launch", { sceneId: 1 });
+  await quiet(sendRpc("studio.scene.create", { name: "Chorus", tracks: [1, 2] }));
+  await quiet(sendRpc("studio.scene.launch", { sceneId: 1 }));
 });
-freezeBtn.addEventListener("click", () => sendRpc("studio.track.freeze", { trackId: 1, frames: 2048 }));
-unfreezeBtn.addEventListener("click", () => sendRpc("studio.track.unfreeze", { trackId: 1 }));
-choosePluginBtn.addEventListener("click", () => sendRpc("studio.track.choose_plugin", { trackId: 1, pluginId: pluginSelect.value }));
+freezeBtn.addEventListener("click", () => quiet(sendRpc("studio.track.freeze", { trackId: 1, frames: 2048 })));
+unfreezeBtn.addEventListener("click", () => quiet(sendRpc("studio.track.unfreeze", { trackId: 1 })));
+choosePluginBtn.addEventListener("click", () => quiet(sendRpc("studio.track.choose_plugin", { trackId: 1, pluginId: pluginSelect.value })));
+
+// ---- Surge XT: a web instrument track ------------------------------------------------------------------------
+//
+// The engine records the track, its plugin and its preset; the page renders the instrument. Each preset plays on
+// its own Worker (instrument-host.js), so a preset change never stalls audio, and a freeze renders offline on
+// another Worker. The instrument (GPL-3.0-or-later, signalsandsorcery/surge-wasm-headless) is fetched at runtime
+// from the URLs the engine's plugin catalog gives; this page never bundles it.
+
+const surgeTrackBtn = document.getElementById("surgeTrackBtn");
+const surgeRole = document.getElementById("surgeRole");
+const surgePreset = document.getElementById("surgePreset");
+const surgeShuffleBtn = document.getElementById("surgeShuffleBtn");
+const surgeHoldBtn = document.getElementById("surgeHoldBtn");
+const surgeFreezeBtn = document.getElementById("surgeFreezeBtn");
+const surgeUnfreezeBtn = document.getElementById("surgeUnfreezeBtn");
+const surgeStatus = document.getElementById("surgeStatus");
+
+const surge = { trackId: 0, host: null, lib: null, presetId: null, generation: 0, presetBytes: null, assets: [] };
+const pendingFreeze = new Map(); // requestId -> resolve
+let freezeId = 1;
+
+function settleFreeze(msg) {
+  const done = pendingFreeze.get(msg.requestId);
+  if (done) {
+    pendingFreeze.delete(msg.requestId);
+    done(msg);
+  }
+}
+
+function setSurgeStatus(text) {
+  surgeStatus.textContent = text;
+  appendLog("Surge: " + text);
+}
+
+function fillPresetSelect() {
+  const role = surgeRole.value || undefined;
+  surgePreset.replaceChildren(
+    ...surge.lib.list({ role }).map((p) => new Option(`${p.name} (${p.category})`, p.id, false, p.id === surge.presetId)),
+  );
+}
+
+/** createTrack({ loadSynth: true }): a new engine track playing Surge XT, with a first preset loaded. */
+async function createSurgeTrack() {
+  await ensureAudio();
+  if (audioCtx.state === "suspended") await audioCtx.resume();
+  if (!self.crossOriginIsolated) {
+    throw new Error("Surge tracks need a cross-origin-isolated page (COOP/COEP): open it from grimoire-web-serve");
+  }
+  const made = await sendRpc("studio.track.generate", { name: "Surge XT", pluginId: "surge-xt-wasm" });
+  const info = made.instrument;
+  if (!info) throw new Error(`plugin ${made.pluginId} is not a web instrument`);
+  if (!surge.host) {
+    const ringUrl = new URL("/lib/render-ring.js", location.href).href;
+    await audioCtx.audioWorklet.addModule(ringUrl);
+    const [ring, wasmModule] = await Promise.all([
+      import(ringUrl),
+      WebAssembly.compileStreaming(fetch(info.moduleUrl)),
+    ]);
+    surge.lib = new PresetLibrary({ manifestUrl: info.presetManifestUrl, cache: new IdbPresetCache() });
+    await surge.lib.load();
+    surgeRole.replaceChildren(new Option("any role", ""), ...surge.lib.roles().map(([r, n]) => new Option(`${r} (${n})`, r)));
+    surge.host = new WorkerInstrumentHost({
+      ring,
+      ringUrl,
+      port: workletNode.port,
+      workerUrl: new URL("/instrument-worker.js", location.href).href,
+      slotUrl: new URL("/instrument-slot.js", location.href).href,
+      registerUrl: new URL(info.registerUrl, location.href).href,
+      id: info.instrumentId,
+      wasmModule,
+      sampleRate: audioCtx.sampleRate,
+      onFault: (m) => setSurgeStatus("instrument fault: " + m),
+    });
+  }
+  surge.trackId = made.trackId;
+  surge.presetId = null;
+  fillPresetSelect();
+  setSurgeStatus(`track ${made.trackId} ready`);
+  const first = surge.lib.shuffle({ role: surgeRole.value || "pad" }) || surge.lib.list()[0];
+  await choosePreset(first.id);
+}
+
+/** Records the choice in the engine, fetches the preset (cache first) and crossfades to it on a new Worker. */
+async function choosePreset(presetId) {
+  if (!surge.host) return;
+  const { generation } = await sendRpc("studio.track.choose_preset", { trackId: surge.trackId, presetId });
+  surge.generation = generation;
+  const t0 = performance.now();
+  const { entry, preset, assets } = await surge.lib.fetchPreset(presetId);
+  if (generation !== surge.generation) return; // a later choice won
+  const ready = await surge.host.loadPreset(preset, { assets });
+  if (ready.superseded || generation !== surge.generation) return;
+  surge.presetId = presetId;
+  surge.presetBytes = preset;
+  surge.assets = assets;
+  surgePreset.value = presetId;
+  const total = (performance.now() - t0).toFixed(0);
+  setSurgeStatus(`${entry.name} (${entry.category}) on track ${surge.trackId}: loaded in ${total} ms`);
+}
+
+/** ❄ Freeze: renders a 2-bar phrase of the current preset offline into the track's stem, then stops the synth. */
+async function freezeSurgeTrack() {
+  if (!surge.host || !surge.presetBytes) return;
+  const rate = audioCtx.sampleRate;
+  const beat = rate / 2; // 120 BPM
+  const events = [];
+  [60, 64, 67, 72, 67, 64, 60, 55].forEach((key, i) => {
+    events.push([Math.round(i * beat), 0x90, key, 100], [Math.round((i + 0.9) * beat), 0x80, key, 0]);
+  });
+  setSurgeStatus("freezing…");
+  const { left, right, renderMs } = await surge.host.freeze(surge.presetBytes, 4, events, { assets: surge.assets });
+  const requestId = freezeId++;
+  const stored = new Promise((resolve) => pendingFreeze.set(requestId, resolve));
+  workletNode.port.postMessage({ type: "freezePcm", trackId: surge.trackId, left, right, requestId }, [
+    left.buffer,
+    right.buffer,
+  ]);
+  const { frames } = await stored;
+  if (frames < 0) throw new Error("the engine refused the freeze");
+  surge.host.stop();
+  setSurgeStatus(`❄ frozen: ${frames} frames rendered in ${renderMs.toFixed(0)} ms (press Play to hear the stem)`);
+}
+
+async function unfreezeSurgeTrack() {
+  if (!surge.host) return;
+  await sendRpc("studio.track.unfreeze", { trackId: surge.trackId });
+  if (surge.presetId) await choosePreset(surge.presetId);
+}
+
+const surgeAction = (fn) => async () => {
+  try {
+    await fn();
+  } catch (err) {
+    setSurgeStatus("error: " + (err.message || err));
+  }
+};
+surgeTrackBtn.addEventListener("click", surgeAction(createSurgeTrack));
+surgePreset.addEventListener("change", surgeAction(() => choosePreset(surgePreset.value)));
+surgeRole.addEventListener("change", () => surge.lib && fillPresetSelect());
+surgeShuffleBtn.addEventListener(
+  "click",
+  surgeAction(async () => {
+    const pick = surge.lib && surge.lib.shuffle({ role: surgeRole.value || undefined, exclude: surge.presetId });
+    if (pick) await choosePreset(pick.id);
+  }),
+);
+surgeFreezeBtn.addEventListener("click", surgeAction(freezeSurgeTrack));
+surgeUnfreezeBtn.addEventListener("click", surgeAction(unfreezeSurgeTrack));
+surgeHoldBtn.addEventListener("mousedown", () => surge.host && surge.host.noteOn(60, 100));
+surgeHoldBtn.addEventListener("mouseup", () => surge.host && surge.host.noteOff(60));
+surgeHoldBtn.addEventListener("mouseleave", () => surge.host && surge.host.noteOff(60));
