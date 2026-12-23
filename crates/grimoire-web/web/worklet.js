@@ -14,6 +14,11 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
       onFault: (e) => this.port.postMessage({ type: "instrumentFault", message: String(e.message || e) }),
     });
     this.instrumentLoaded = false;
+    // Worker-rendered instruments (instrument-host.js): rings played through an Aethergate RingCrossfader. Needs
+    // the ring module added to this scope (audioWorklet.addModule) before the first "instrumentRing".
+    this.ringFader = null;
+    this.ringL = new Float32Array(128);
+    this.ringR = new Float32Array(128);
     this.instL = new Float32Array(128);
     this.instR = new Float32Array(128);
 
@@ -100,6 +105,15 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
             });
           })
           .catch((err) => this.port.postMessage({ type: "error", message: String(err) }));
+      } else if (msg.type === "instrumentRing") {
+        // { ring: SharedArrayBuffer, id }: crossfade to this Worker-rendered ring once it is filled.
+        const api = globalThis.aethergate && globalThis.aethergate.ring;
+        if (!api) {
+          this.port.postMessage({ type: "error", message: "instrumentRing: add the Aethergate ring module first" });
+          return;
+        }
+        this.ringFader ??= new api.RingCrossfader({ fadeFrames: 256, minStartFrames: 256 });
+        this.ringFader.switchTo(new api.AudioRing(msg.ring), msg.id);
       } else if (msg.type === "recordArm") {
         this.exports.grimoire_record_arm(msg.armed ? 1 : 0);
       } else if (msg.type === "loadPluginWasm" && msg.wasmBytes) {
@@ -180,6 +194,18 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
         if (out.length > 1) out[1][i] += r[i];
       }
       for (const old of this.instrument.takeRetired()) old.destroy();
+    }
+
+    if (this.ringFader && rendered > 0) {
+      const l = this.ringL.subarray(0, rendered);
+      const r = this.ringR.subarray(0, rendered);
+      this.ringFader.render(l, r);
+      for (let i = 0; i < rendered; i++) {
+        out[0][i] += l[i];
+        if (out.length > 1) out[1][i] += r[i];
+      }
+      const retired = this.ringFader.takeRetired();
+      if (retired.length) this.port.postMessage({ type: "instrumentRingRetired", ids: retired });
     }
 
     if ((++this.counter & 7) === 0) {

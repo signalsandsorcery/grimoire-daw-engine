@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 fn content_type(path: &str) -> &'static str {
     if path.ends_with(".html") {
         "text/html; charset=utf-8"
-    } else if path.ends_with(".js") {
+    } else if path.ends_with(".js") || path.ends_with(".mjs") {
         "application/javascript; charset=utf-8"
     } else if path.ends_with(".wasm") {
         "application/wasm"
@@ -18,12 +18,65 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
+/// Decodes `%XX` escapes in a URL path; `None` if one is malformed or the result is not UTF-8.
+fn percent_decode(path: &str) -> Option<String> {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `root` joined with a relative URL path, if every segment is a plain name (no `..`, `.`, empty segment,
+/// backslash or NUL), so a request cannot leave `root`.
+fn join_safe(root: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = percent_decode(rel)?;
+    let plain =
+        |seg: &str| !seg.is_empty() && seg != "." && seg != ".." && !seg.contains(['\\', '\0']);
+    rel.split('/').all(plain).then(|| root.join(rel))
+}
+
+/// Files served besides the fixed routes: this crate's `web/instrument-*` pages, Aethergate's render-ring
+/// module, and, when configured, web instrument builds and presets from local directories (instruments are
+/// loaded at runtime and never bundled into this crate).
+struct Extra {
+    ring_js: PathBuf,
+    instruments_dir: Option<PathBuf>,
+    presets_dir: Option<PathBuf>,
+}
+
+fn extra_file(clean: &str, web_dir: &Path, extra: &Extra) -> Option<PathBuf> {
+    if let Some(name) = clean.strip_prefix("/instrument-") {
+        return join_safe(web_dir, &format!("instrument-{name}")).filter(|_| !name.contains('/'));
+    }
+    if clean == "/lib/render-ring.js" {
+        return Some(extra.ring_js.clone());
+    }
+    if let Some(name) = clean.strip_prefix("/plugins/") {
+        return join_safe(extra.instruments_dir.as_deref()?, name).filter(|_| !name.contains('/'));
+    }
+    if let Some(rel) = clean.strip_prefix("/patches/") {
+        return join_safe(extra.presets_dir.as_deref()?, rel);
+    }
+    None
+}
+
 fn handle_client(
     mut stream: TcpStream,
     web_dir: &Path,
     wasm_path: &Path,
     plugin_wasm_path: &Path,
     glyphwork_path: &Path,
+    extra: &Extra,
 ) {
     let mut buf = [0u8; 2048];
     let Ok(n) = stream.read(&mut buf) else {
@@ -91,7 +144,12 @@ fn handle_client(
                 b"familiar_gain_wasm.wasm not found".to_vec(),
             ),
         },
-        _ => ("404 Not Found", "text/plain", b"Not Found".to_vec()),
+        other => match extra_file(other, web_dir, extra)
+            .and_then(|p| fs::read(&p).ok().map(|b| (p, b)))
+        {
+            Some((p, b)) => ("200 OK", content_type(&p.to_string_lossy()), b),
+            None => ("404 Not Found", "text/plain", b"Not Found".to_vec()),
+        },
     };
 
     let header = format!(
@@ -125,6 +183,21 @@ fn main() {
         .join("dist")
         .join("index.js");
 
+    // Aethergate's render-ring module from the sibling checkout (or AETHERGATE_RING_JS); web instrument builds
+    // from GRIMOIRE_WEB_INSTRUMENTS (served at /plugins/) and presets from GRIMOIRE_WEB_PRESETS (at /patches/).
+    let extra = Extra {
+        ring_js: env::var_os("AETHERGATE_RING_JS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                workspace_root
+                    .parent()
+                    .unwrap_or(workspace_root)
+                    .join("aethergate-audio-platform/crates/aethergate-web/js/render-ring.js")
+            }),
+        instruments_dir: env::var_os("GRIMOIRE_WEB_INSTRUMENTS").map(PathBuf::from),
+        presets_dir: env::var_os("GRIMOIRE_WEB_PRESETS").map(PathBuf::from),
+    };
+
     let listener = TcpListener::bind(&addr).expect("bind local HTTP server");
     println!("Grimoire Web dev server listening at http://{addr}");
     println!("Serving WASM from {}", wasm_path.display());
@@ -136,6 +209,58 @@ fn main() {
             &wasm_path,
             &plugin_wasm_path,
             &glyphwork_path,
+            &extra,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_files_stay_inside_their_directories() {
+        let extra = Extra {
+            ring_js: PathBuf::from("/ag/render-ring.js"),
+            instruments_dir: Some(PathBuf::from("/inst")),
+            presets_dir: Some(PathBuf::from("/presets")),
+        };
+        let web = Path::new("/web");
+        let f = |p: &str| extra_file(p, web, &extra);
+        assert_eq!(
+            f("/instrument-host.js"),
+            Some(PathBuf::from("/web/instrument-host.js"))
+        );
+        assert_eq!(
+            f("/lib/render-ring.js"),
+            Some(PathBuf::from("/ag/render-ring.js"))
+        );
+        assert_eq!(
+            f("/plugins/surge_headless.wasm"),
+            Some(PathBuf::from("/inst/surge_headless.wasm"))
+        );
+        assert_eq!(
+            f("/patches/Pads/Bell%20Pad.fxp"),
+            Some(PathBuf::from("/presets/Pads/Bell Pad.fxp"))
+        );
+        for bad in [
+            "/patches/../secret",
+            "/patches/%2e%2e/secret",
+            "/patches/a//b",
+            "/patches/a%5cb",
+            "/patches/a%00b",
+            "/patches/a%zz",
+            "/plugins/sub/x.wasm",
+            "/instrument-x/../../etc",
+            "/elsewhere.js",
+        ] {
+            assert_eq!(f(bad), None, "{bad}");
+        }
+        let unconfigured = Extra {
+            ring_js: PathBuf::new(),
+            instruments_dir: None,
+            presets_dir: None,
+        };
+        assert_eq!(extra_file("/plugins/x.wasm", web, &unconfigured), None);
     }
 }
