@@ -1,8 +1,8 @@
 //! Audio-thread ABI. The control host submits an entire timeline once.
 //! A live plan, pending replacement and staging area never alias each other.
-use super::{BLOCK, synth};
+use super::{BLOCK, synth, tracks::Parts};
 use grimoire_core::transport::ClipTransport;
-use std::{cell::RefCell, cmp::Reverse, collections::BinaryHeap};
+use std::{cmp::Reverse, collections::BinaryHeap};
 
 const LIMIT: usize = 4096;
 const MAX_FRAME: f64 = 9_007_199_254_740_991.;
@@ -28,7 +28,7 @@ fn release_before(releases: &mut Releases, synth: bool, frame: u64, end: u64) ->
     true
 }
 
-struct Host {
+pub(crate) struct Host {
     synth: bool,
     drums: bool,
     active: ClipTransport,
@@ -108,9 +108,9 @@ impl Host {
         true
     }
 }
-thread_local!(static HOST: RefCell<Option<Host>> = const {RefCell::new(None)});
+thread_local!(pub(crate) static HOST: Parts<Host> = const { Parts::new() });
 fn with<T: Default>(f: impl FnOnce(&mut Host) -> T) -> T {
-    HOST.with_borrow_mut(|h| h.as_mut().map(f).unwrap_or_default())
+    HOST.with(|h| h.with(f))
 }
 
 fn frame_ok(frame: f64) -> bool {
@@ -136,20 +136,22 @@ pub extern "C" fn transport_init(rate: u32, synth: bool, drums: bool) -> bool {
         return false;
     }
     let plan = || ClipTransport::new(rate, LIMIT);
-    HOST.set(Some(Host {
-        synth,
-        drums,
-        active: plan(),
-        pending: plan(),
-        staging: plan(),
-        preparing: false,
-        playing: false,
-        activation: None,
-        late: 0,
-        serial: 0,
-        preserve: false,
-        releases: BinaryHeap::with_capacity(if drums { 0 } else { LIMIT }),
-    }));
+    HOST.with(|h| {
+        h.set(Host {
+            synth,
+            drums,
+            active: plan(),
+            pending: plan(),
+            staging: plan(),
+            preparing: false,
+            playing: false,
+            activation: None,
+            late: 0,
+            serial: 0,
+            preserve: false,
+            releases: BinaryHeap::with_capacity(if drums { 0 } else { LIMIT }),
+        })
+    });
     true
 }
 

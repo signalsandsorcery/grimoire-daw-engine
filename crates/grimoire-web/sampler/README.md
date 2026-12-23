@@ -12,7 +12,7 @@ rustup target add wasm32-unknown-unknown
 cargo test --locked
 RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$(cd ../../../.. && pwd)=/src" \
   cargo build --release --locked --target wasm32-unknown-unknown
-node --test sampler.test.mjs synth.test.mjs transport.test.mjs
+node --test sampler.test.mjs synth.test.mjs transport.test.mjs tracks.test.mjs
 node transport-bench.mjs
 node transport-bench.mjs --dense
 ```
@@ -32,6 +32,17 @@ Use a dedicated control instance for Grimoire JSON-RPC. Copy a UTF-8 request int
 The result contains `activeTracks: ["lead"]`. Grimoire Core chooses scene membership separately from mute and solo. The snapshot adapter uses opaque strings while the full Web session uses numeric handles.
 
 For a synth node pass `processorOptions: {module, synth: preset}` using Studio's WebSynthPreset fields. Use the same note messages as for pitched instruments. Rust handles absolute frame timing, polyphony, detune, envelopes, vibrato and filtering. The Cantrips synth can also render native mono buffers directly. A synth node requires no sample bytes. Keep JSON parsing off the audio thread.
+
+## Several tracks in one instance
+
+A browser refuses a page more than about 100 WebAssembly memories. So one instance can hold many tracks, each with its
+own sampler, synth and transport. `track_add()` makes an empty track, selects it and returns its number (0 when full).
+`track_select(track)` chooses the track every other call acts on. `track_remove(track)` frees it and its sounds. A client
+that uses none of these plays track 0, as before.
+
+`worklet.js` puts up to 16 nodes in one instance. Each node still is one track with its own output. The address of a
+track's output holds for its life, but any call that needs more memory ends every `Float32Array` view of it: make the
+view again when `memory.buffer` is another object.
 
 ## Looping playback
 

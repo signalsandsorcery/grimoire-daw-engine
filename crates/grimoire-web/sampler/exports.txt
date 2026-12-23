@@ -19,6 +19,9 @@ synth_init
 synth_render
 synth_reset
 synth_schedule
+track_add
+track_remove
+track_select
 transport_clear
 transport_clip_beats
 transport_finalize

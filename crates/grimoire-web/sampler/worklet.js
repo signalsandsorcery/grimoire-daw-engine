@@ -10,15 +10,85 @@ function initSynth(api, preset) {
     preset.vibratoHz ?? 0, preset.vibratoDepthCents ?? 0);
 }
 
+// Browsers refuse a page more than about 100 WebAssembly memories, so tracks share instances. Not all share one: a
+// fault in a shared instance ends every track in it. A page uses one module per audio context: each node gets a copy
+// of it, so two copies cannot be told apart, and the first one serves.
+const TRACKS_PER_ROOM = 16;
+const rooms = [];
+
+// A place for one track: its instance (the room) and its number there. An older module has room for one track.
+function enter(module) {
+  let room = rooms.find((r) => r.api.track_add && !r.broken && r.tracks < TRACKS_PER_ROOM);
+  if (!room) {
+    room = { api: new WebAssembly.Instance(module).exports, tracks: 0, broken: false };
+    rooms.push(room);
+  }
+  const track = room.api.track_add ? room.api.track_add() : 0;
+  if (room.api.track_add && !track) throw Error('No room for another track');
+  room.tracks++;
+  return { room, track };
+}
+
+function leave(room, track) {
+  room.tracks--;
+  if (room.tracks === 0 || room.broken) {
+    const at = rooms.indexOf(room);
+    if (at >= 0) rooms.splice(at, 1);
+  } else {
+    room.api.track_remove(track);
+  }
+}
+
 class GrimoireSampler extends AudioWorkletProcessor {
-  constructor({ processorOptions: { module, drums, zones = [], synth, notes = [] } }) {
+  constructor({ processorOptions }) {
     super();
+    const { room, track } = enter(processorOptions.module);
+    this.room = room;
+    this.track = track;
+    try {
+      this.load(processorOptions);
+    } catch (error) {
+      this.close();
+      throw error;
+    }
+  }
+
+  // Calls into the instance act on this node's track. A fault closes the room to new tracks.
+  with(act) {
+    try {
+      if (this.track) this.api.track_select(this.track);
+      return act();
+    } catch (error) {
+      if (error instanceof WebAssembly.RuntimeError) this.room.broken = true;
+      throw error;
+    }
+  }
+
+  close() {
+    if (!this.room) return;
+    leave(this.room, this.track);
+    this.room = null;
+    this.alive = false;
+  }
+
+  // When any track of the room needs more memory, every view of it goes dead and forgets its place. The address holds.
+  get pcm() {
+    const { buffer } = this.api.memory;
+    if (this.view?.buffer !== buffer) this.view = new Float32Array(buffer, this.address, this.synth ? 128 : 256);
+    return this.view;
+  }
+
+  load(options) {
+    this.api = this.room.api;
+    this.with(() => this.prepare(options));
+  }
+
+  prepare({ drums, zones = [], synth, notes = [] }) {
     this.alive = true;
     this.renderedFrame = -1;
     this.pending = [];
     this.head = 0;
-    const api = new WebAssembly.Instance(module).exports;
-    this.api = api;
+    const { api } = this;
     this.synth = !!synth;
     this.running = false;
     // Already-open preview clients can still hold the previous WASM module.
@@ -28,7 +98,7 @@ class GrimoireSampler extends AudioWorkletProcessor {
       if (drums || zones.length) throw Error('Cannot mix samples and synth in one node');
       const ptr = initSynth(api, synth);
       if (!ptr) throw Error('Invalid synth preset');
-      this.pcm = new Float32Array(api.memory.buffer, ptr, 128);
+      this.address = ptr;
     } else {
       if (!api.init(sampleRate, drums ? 1 : 0)) throw Error('Unsupported sample rate');
       for (const { low, root, high, bytes } of zones) {
@@ -39,49 +109,55 @@ class GrimoireSampler extends AudioWorkletProcessor {
       }
       const ptr = api.render();
       if (!ptr) throw Error('Sampler initialization failed');
-      this.pcm = new Float32Array(api.memory.buffer, ptr, 256);
+      this.address = ptr;
     }
     this.drums = drums;
     this.enqueue(notes);
     this.port.onmessage = ({ data }) => {
-      if (data.type === 'notes') this.enqueue(data.notes);
-      if (data.type === 'plan') {
-        // Compile the complete clip outside process(). Once admitted, the
-        // renderer can repeat it indefinitely without another host message.
-        const { bpm, barBeats, loopBeats, notes, revision } = data;
-        let ok = transport && api.transport_plan(bpm, barBeats, loopBeats);
-        for (const n of notes) {
-          if (!ok) break;
-          ok = api.transport_note(n.pitch, n.velocity, n.startBeat, n.durationBeats);
-        }
-        if (ok) ok = api.transport_finalize();
-        this.prepared = ok ? revision : null;
-        this.port.postMessage({ type: 'prepared', revision, ok: !!ok });
-      }
-      if (data.type === 'launch' && this.prepared === data.revision) {
-        this.prepared = null;
-        const launch = data.tempoOnly ? api.transport_tempo : api.transport_start;
-        if (!launch(data.frame, data.beat)) {
-          this.port.postMessage({ type: 'transport-error', revision: data.revision });
-          return;
-        }
-        this.running = true;
-        if (currentFrame > data.frame) {
-          this.port.postMessage({ type: 'late', frames: currentFrame - data.frame });
-        }
-      }
-      if (data.type === 'reset' || data.type === 'dispose') {
-        this.pending.length = this.head = 0;
-        this.prepared = null;
-        this.running = false;
-        this.renderedFrame = -1;
-        if (transport) api.transport_clear();
-        else if (this.synth) api.synth_reset();
-        else api.reset();
-        if (data.type === 'dispose') this.alive = false;
-      }
+      if (this.room) this.with(() => this.receive(data));
     };
     this.port.postMessage({ type: 'ready', transport: Number(transport) });
+    this.transport = transport;
+  }
+
+  receive(data) {
+    const { api, transport } = this;
+    if (data.type === 'notes') this.enqueue(data.notes);
+    if (data.type === 'plan') {
+      // Compile the complete clip outside process(). Once admitted, the
+      // renderer can repeat it indefinitely without another host message.
+      const { bpm, barBeats, loopBeats, notes, revision } = data;
+      let ok = transport && api.transport_plan(bpm, barBeats, loopBeats);
+      for (const n of notes) {
+        if (!ok) break;
+        ok = api.transport_note(n.pitch, n.velocity, n.startBeat, n.durationBeats);
+      }
+      if (ok) ok = api.transport_finalize();
+      this.prepared = ok ? revision : null;
+      this.port.postMessage({ type: 'prepared', revision, ok: !!ok });
+    }
+    if (data.type === 'launch' && this.prepared === data.revision) {
+      this.prepared = null;
+      const launch = data.tempoOnly ? api.transport_tempo : api.transport_start;
+      if (!launch(data.frame, data.beat)) {
+        this.port.postMessage({ type: 'transport-error', revision: data.revision });
+        return;
+      }
+      this.running = true;
+      if (currentFrame > data.frame) {
+        this.port.postMessage({ type: 'late', frames: currentFrame - data.frame });
+      }
+    }
+    if (data.type === 'reset' || data.type === 'dispose') {
+      this.pending.length = this.head = 0;
+      this.prepared = null;
+      this.running = false;
+      this.renderedFrame = -1;
+      if (transport) api.transport_clear();
+      else if (this.synth) api.synth_reset();
+      else api.reset();
+      if (data.type === 'dispose') this.close();
+    }
   }
 
   enqueue(notes) {
@@ -117,16 +193,24 @@ class GrimoireSampler extends AudioWorkletProcessor {
     // The WASM output buffer is stable until the next render. Never advance
     // either the clip cursor or the voices twice for the same sample frame.
     if (this.renderedFrame !== currentFrame) {
-      if (!this.renderBlock()) return false;
+      // No closure here: this runs for every block, and garbage would interrupt the audio.
+      try {
+        if (this.track) this.api.track_select(this.track);
+        if (!this.renderBlock()) return false;
+      } catch (error) {
+        this.room.broken = true;
+        throw error;
+      }
       this.renderedFrame = currentFrame;
     }
+    const { pcm } = this;
     if (this.synth) {
-      left.set(this.pcm);
-      right.set(this.pcm);
+      left.set(pcm);
+      right.set(pcm);
     } else {
       for (let i = 0; i < 128; i++) {
-        left[i] = this.pcm[i];
-        right[i] = this.pcm[i + 128];
+        left[i] = pcm[i];
+        right[i] = pcm[i + 128];
       }
     }
     return true;

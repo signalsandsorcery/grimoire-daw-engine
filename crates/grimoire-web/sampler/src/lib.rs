@@ -1,11 +1,13 @@
 //! Browser adapter for Scriptorium media and Cantrips voices.
-//! One instance per player. Load outside the audio callback.
+//! Load outside the audio callback.
 use cantrips::sampler::{Envelope, Note, NoteId, Pool, SamplerConfig, Source, VelocityCurve};
 use scriptorium_codec::{Decoded, SliceSource, decode, parse_header};
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
+use tracks::Parts;
 
 mod control;
 mod synth;
+mod tracks;
 mod transport;
 
 const BLOCK: usize = 128;
@@ -94,9 +96,9 @@ impl Player {
     }
 }
 
-thread_local!(static PLAYER: RefCell<Option<Player>> = const { RefCell::new(None) });
+thread_local!(static PLAYER: Parts<Player> = const { Parts::new() });
 fn with<T: Default>(f: impl FnOnce(&mut Player) -> T) -> T {
-    PLAYER.with_borrow_mut(|p| p.as_mut().map(f).unwrap_or_default())
+    PLAYER.with(|p| p.with(f))
 }
 
 #[unsafe(no_mangle)]
@@ -104,14 +106,16 @@ pub extern "C" fn init(rate: u32, drums: bool) -> bool {
     if !(8000..=192000).contains(&rate) {
         return false;
     }
-    PLAYER.set(Some(Player {
-        drums,
-        input: Vec::new(),
-        zones: Vec::new(),
-        bytes: 0,
-        pool: Pool::new(rate, 16, SamplerConfig::DEFAULT),
-        out: [[0.0; BLOCK]; 2],
-    }));
+    PLAYER.with(|p| {
+        p.set(Player {
+            drums,
+            input: Vec::new(),
+            zones: Vec::new(),
+            bytes: 0,
+            pool: Pool::new(rate, 16, SamplerConfig::DEFAULT),
+            out: [[0.0; BLOCK]; 2],
+        })
+    });
     true
 }
 

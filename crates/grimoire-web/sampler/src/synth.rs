@@ -1,9 +1,8 @@
 //! AudioWorklet ABI for Cantrips. This node owns its absolute-frame MIDI queue.
 //! All storage is allocated before the first render.
-use super::BLOCK;
+use super::{BLOCK, tracks::Parts};
 use cantrips::biquad::{BiquadConfig, BiquadMode};
 use cantrips::synth::{Patch, Synth, Wave};
-use std::cell::RefCell;
 
 const EVENT_LIMIT: usize = 4096;
 
@@ -13,7 +12,7 @@ struct Event {
     start: Option<(u8, f32)>,
 }
 
-struct Player {
+pub(crate) struct Player {
     synth: Synth,
     pending: Vec<Event>,
     pcm: [f32; BLOCK],
@@ -49,14 +48,14 @@ impl Player {
     }
 }
 
-thread_local!(static PLAYER: RefCell<Option<Player>> = const { RefCell::new(None) });
+thread_local!(pub(crate) static PLAYER: Parts<Player> = const { Parts::new() });
 
 fn with<T: Default>(f: impl FnOnce(&mut Player) -> T) -> T {
-    PLAYER.with_borrow_mut(|p| p.as_mut().map(f).unwrap_or_default())
+    PLAYER.with(|p| p.with(f))
 }
 
 // WebSynthPreset in field order, with enumerated oscillator and filter shapes.
-// Return a stable mono PCM address. Each instance has only one synth track.
+// Return a stable mono PCM address. Each track has only one synth.
 #[unsafe(no_mangle)]
 pub extern "C" fn synth_init(
     rate: u32,
@@ -103,11 +102,13 @@ pub extern "C" fn synth_init(
     let Some(synth) = Synth::new(rate, patch) else {
         return std::ptr::null();
     };
-    PLAYER.set(Some(Player {
-        synth,
-        pending: Vec::with_capacity(EVENT_LIMIT),
-        pcm: [0.0; BLOCK],
-    }));
+    PLAYER.with(|p| {
+        p.set(Player {
+            synth,
+            pending: Vec::with_capacity(EVENT_LIMIT),
+            pcm: [0.0; BLOCK],
+        })
+    });
     with(|p| p.pcm.as_ptr())
 }
 
