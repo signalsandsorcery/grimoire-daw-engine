@@ -1,4 +1,13 @@
-import { InstrumentInstance, InstrumentSlot, findInstrument, instantiateEmscripten } from "./instrument-slot.js";
+import {
+  InstrumentInstance,
+  InstrumentSlot,
+  findInstrument,
+  instantiateEmscripten,
+  utf8Decode,
+  utf8Encode,
+} from "./instrument-slot.js";
+
+const RING_FADE_OUT = 256; // frames of fade when a Worker-rendered instrument stops
 
 class GrimoireWorkletProcessor extends AudioWorkletProcessor {
   constructor(options) {
@@ -17,6 +26,8 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
     // Worker-rendered instruments (instrument-host.js): rings played through an Aethergate RingCrossfader. Needs
     // the ring module added to this scope (audioWorklet.addModule) before the first "instrumentRing".
     this.ringFader = null;
+    this.ringFadeOut = 0; // frames left of a fade-out started by "instrumentStop"
+    this.ringStopRequested = false;
     this.ringL = new Float32Array(128);
     this.ringR = new Float32Array(128);
     this.instL = new Float32Array(128);
@@ -113,6 +124,8 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
           return;
         }
         this.ringFader ??= new api.RingCrossfader({ fadeFrames: 256, minStartFrames: 256 });
+        this.ringFadeOut = 0;
+        this.ringStopRequested = false;
         this.ringFader.switchTo(new api.AudioRing(msg.ring), msg.id);
       } else if (msg.type === "recordArm") {
         this.exports.grimoire_record_arm(msg.armed ? 1 : 0);
@@ -134,15 +147,46 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
             this.port.postMessage({ type: "error", message: String(err) });
           });
       } else if (msg.type === "rpc" && msg.json) {
-        const enc = new TextEncoder().encode(msg.json);
+        // AudioWorkletGlobalScope has no TextEncoder/TextDecoder.
+        const enc = utf8Encode(msg.json);
         const ptr = this.exports.grimoire_alloc(enc.length);
         new Uint8Array(this.mem.buffer, ptr, enc.length).set(enc);
         const outPtr = this.exports.grimoire_rpc(ptr, enc.length);
         const outLen = this.exports.grimoire_rpc_out_len();
-        const resp = new TextDecoder().decode(new Uint8Array(this.mem.buffer, outPtr, outLen));
+        const resp = outPtr ? utf8Decode(new Uint8Array(this.mem.buffer, outPtr, outLen)) : "";
         this.exports.grimoire_dealloc(ptr, enc.length);
         this.port.postMessage({ type: "rpc", response: resp });
+      } else if (msg.type === "freezePcm") {
+        // { trackId, left: Float32Array, right: Float32Array }: a web instrument's offline render becomes the
+        // track's frozen audio.
+        const n = Math.min(msg.left.length, msg.right.length);
+        const bytes = n * 4;
+        const lp = this.exports.grimoire_alloc(bytes);
+        const rp = this.exports.grimoire_alloc(bytes);
+        new Float32Array(this.mem.buffer, lp, n).set(msg.left.subarray(0, n));
+        new Float32Array(this.mem.buffer, rp, n).set(msg.right.subarray(0, n));
+        const kept = this.exports.grimoire_freeze_track_pcm(msg.trackId >>> 0, lp, rp, n);
+        this.exports.grimoire_dealloc(lp, bytes);
+        this.exports.grimoire_dealloc(rp, bytes);
+        this.port.postMessage({ type: "frozenPcm", trackId: msg.trackId, frames: kept, requestId: msg.requestId });
+      } else if (msg.type === "instrumentStop") {
+        // The track was frozen or removed: fade the Worker-rendered instrument out.
+        if (this.ringFader) {
+          this.ringFadeOut = RING_FADE_OUT;
+          this.ringStopRequested = true;
+        }
       }
+  }
+
+  /** After a fade-out: retires every ring source and drops the fader (a later "instrumentRing" makes a new one). */
+  stopRings() {
+    this.ringStopRequested = false;
+    const f = this.ringFader;
+    const ids = [...f.takeRetired()];
+    if (f.current) ids.push(f.current.id);
+    if (f.next) ids.push(f.next.id);
+    this.ringFader = null;
+    if (ids.length) this.port.postMessage({ type: "instrumentRingRetired", ids });
   }
 
   process(inputs, outputs) {
@@ -200,17 +244,41 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
       const l = this.ringL.subarray(0, rendered);
       const r = this.ringR.subarray(0, rendered);
       this.ringFader.render(l, r);
+      if (this.ringFadeOut > 0) {
+        // Stopping: a linear fade to silence, then every source is retired.
+        for (let i = 0; i < rendered; i++) {
+          const g = Math.max(0, this.ringFadeOut - i) / RING_FADE_OUT;
+          l[i] *= g;
+          r[i] *= g;
+        }
+        this.ringFadeOut = Math.max(0, this.ringFadeOut - rendered);
+      }
       for (let i = 0; i < rendered; i++) {
         out[0][i] += l[i];
         if (out.length > 1) out[1][i] += r[i];
       }
-      const retired = this.ringFader.takeRetired();
-      if (retired.length) this.port.postMessage({ type: "instrumentRingRetired", ids: retired });
+      if (this.ringStopRequested && this.ringFadeOut === 0) {
+        this.stopRings();
+      } else {
+        const retired = this.ringFader.takeRetired();
+        if (retired.length) this.port.postMessage({ type: "instrumentRingRetired", ids: retired });
+      }
     }
 
-    if ((++this.counter & 7) === 0) {
-      this.port.postMessage({ type: "meter", peak: this.exports.grimoire_peak() });
+    // Meter what is heard: the engine plus any instrument and ring sources, the loudest block since the last post.
+    let peak = this.meterPeak || 0;
+    for (let c = 0; c < out.length; c++) {
+      const ch = out[c];
+      for (let i = 0; i < frames; i++) {
+        const a = Math.abs(ch[i]);
+        if (a > peak) peak = a;
+      }
     }
+    if ((++this.counter & 7) === 0) {
+      this.port.postMessage({ type: "meter", peak: Math.max(peak, this.exports.grimoire_peak()) });
+      peak = 0;
+    }
+    this.meterPeak = peak;
     return true;
   }
 }

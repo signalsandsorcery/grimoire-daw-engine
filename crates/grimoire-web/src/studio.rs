@@ -18,6 +18,24 @@ use scriptorium_codec::{decode as decode_wav_aiff, qoa};
 use serde_json::{Value, json};
 use summoner_web::{LoadResolution, Wam2Descriptor, WebPluginHost, WebPluginSource};
 
+/// Plugin id of the Surge XT WebAssembly port (`signalsandsorcery/surge-wasm-headless`, GPL-3.0-or-later), a web
+/// instrument loaded by the browser at runtime and never linked into this crate.
+pub const SURGE_XT_WASM: &str = "surge-xt-wasm";
+
+/// Where the browser finds the Surge XT web instrument: its `.wasm`, registration module and preset manifest, as
+/// served by `grimoire-web-serve` (`/plugins/` and `/patches/`).
+pub fn surge_xt_web_instrument() -> WebPluginSource {
+    WebPluginSource::WebInstrument {
+        instrument_id: "surge-xt".into(),
+        module_url: "/plugins/surge_headless.wasm".into(),
+        register_url: "/plugins/surge_headless.worklet.mjs".into(),
+        preset_manifest_url: Some("/patches/preset-manifest.json".into()),
+    }
+}
+
+/// Most frames a host may freeze into a track: one minute at 48 kHz.
+pub const MAX_FROZEN_FRAMES: usize = 48_000 * 60;
+
 /// A track in the Studio-on-Web session.
 #[derive(Clone, Debug)]
 pub struct WebTrack {
@@ -35,6 +53,9 @@ pub struct WebTrack {
     pub solo: bool,
     /// Chosen plugin ID (resolved via `SummonerWeb`).
     pub plugin_id: String,
+    /// Whether the host renders this track's live sound (a web instrument, played from a Worker ring), so the
+    /// engine renders only its frozen audio or clip and never its test tone.
+    pub host_rendered: bool,
     /// Preset chosen for the track's instrument (a `preset-manifest.json` id), if any.
     pub preset_id: Option<String>,
     /// Bumped on every preset choice, so a host applying presets asynchronously can drop stale loads.
@@ -118,12 +139,7 @@ impl StudioSession {
                 module_uri: "/wasm/gain.wasm".into(),
             },
         );
-        web_host.register(
-            "surge-xt-wasm",
-            WebPluginSource::FamiliarWasm {
-                module_uri: "/wasm/surge-xt.wasm".into(),
-            },
-        );
+        web_host.register(SURGE_XT_WASM, surge_xt_web_instrument());
         web_host.register(
             "wam2:dexed",
             WebPluginSource::Wam2 {
@@ -163,6 +179,7 @@ impl StudioSession {
             muted: false,
             solo: false,
             plugin_id: "familiar:gain".into(),
+            host_rendered: false,
             preset_id: None,
             preset_generation: 0,
             frozen: false,
@@ -215,6 +232,7 @@ impl StudioSession {
             gain: 0.8,
             muted: false,
             solo: false,
+            host_rendered: self.is_web_instrument(&resolved),
             plugin_id: resolved,
             preset_id: None,
             preset_generation: 0,
@@ -262,6 +280,7 @@ impl StudioSession {
     /// Chooses a plugin for `track_id`, resolving desktop fallbacks via `SummonerWeb`.
     pub fn choose_plugin(&mut self, track_id: u32, plugin_id: &str) -> Result<String, CoreError> {
         let resolved = self.resolve_effective_plugin(plugin_id)?;
+        let host_rendered = self.is_web_instrument(&resolved);
         let track = self
             .tracks
             .iter_mut()
@@ -270,7 +289,69 @@ impl StudioSession {
                 reason: format!("unknown track {track_id}"),
             })?;
         track.plugin_id = resolved.clone();
+        track.host_rendered = host_rendered;
         Ok(resolved)
+    }
+
+    /// Whether `plugin_id` is a web instrument, whose sound the host renders.
+    pub fn is_web_instrument(&self, plugin_id: &str) -> bool {
+        matches!(
+            self.web_host.source(plugin_id),
+            Some(WebPluginSource::WebInstrument { .. })
+        )
+    }
+
+    /// How the browser loads `plugin_id`: for a web instrument, its id, `.wasm`, registration module and preset
+    /// manifest as JSON (`instrumentId`, `moduleUrl`, `registerUrl`, `presetManifestUrl`); `None` otherwise.
+    pub fn web_instrument_info(&self, plugin_id: &str) -> Option<Value> {
+        match self.web_host.resolve_load(plugin_id).ok()? {
+            LoadResolution::InBrowserInstrument {
+                instrument_id,
+                module_url,
+                register_url,
+                preset_manifest_url,
+            } => Some(json!({
+                "instrumentId": instrument_id,
+                "moduleUrl": module_url,
+                "registerUrl": register_url,
+                "presetManifestUrl": preset_manifest_url,
+            })),
+            _ => None,
+        }
+    }
+
+    /// Freezes `track_id` with audio the host rendered (a web instrument's offline render), stored as the mono mix
+    /// of `left` and `right` like every frozen track. At most [`MAX_FROZEN_FRAMES`] frames are kept.
+    pub fn freeze_track_pcm(
+        &mut self,
+        track_id: u32,
+        left: &[f32],
+        right: &[f32],
+    ) -> Result<usize, CoreError> {
+        let n = left.len().min(right.len()).min(MAX_FROZEN_FRAMES);
+        if n == 0 {
+            return Err(CoreError::Unsupported {
+                reason: "no frames to freeze".into(),
+            });
+        }
+        let track = self
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track_id)
+            .ok_or_else(|| CoreError::Unsupported {
+                reason: format!("unknown track {track_id}"),
+            })?;
+        track.frozen_audio = left[..n]
+            .iter()
+            .zip(&right[..n])
+            .map(|(l, r)| {
+                let m = 0.5 * (l + r);
+                if m.is_finite() { m } else { 0.0 }
+            })
+            .collect();
+        track.frozen_cursor = 0;
+        track.frozen = true;
+        Ok(n)
     }
 
     /// Chooses `preset_id` for `track_id`'s instrument and returns the choice's generation.
@@ -305,6 +386,7 @@ impl StudioSession {
         match res {
             LoadResolution::InWorkletWasm { .. }
             | LoadResolution::InBrowserWam2 { .. }
+            | LoadResolution::InBrowserInstrument { .. }
             | LoadResolution::ViaCompanionBridge { .. } => Ok(plugin_id.to_string()),
             LoadResolution::Unavailable {
                 fallback_id: Some(fb),
@@ -327,6 +409,13 @@ impl StudioSession {
             .ok_or_else(|| CoreError::Unsupported {
                 reason: format!("unknown track {track_id}"),
             })?;
+        if track.host_rendered {
+            return Err(CoreError::Unsupported {
+                reason: format!(
+                    "track {track_id} plays a web instrument: the host renders its freeze (grimoire_freeze_track_pcm)"
+                ),
+            });
+        }
 
         let n = frames.clamp(64, 48_000);
         let mut dry = vec![0.0f32; n];
@@ -540,6 +629,7 @@ impl StudioSession {
             muted: false,
             solo: false,
             plugin_id: "familiar:gain".into(),
+            host_rendered: false,
             preset_id: None,
             preset_generation: 0,
             frozen: false,
@@ -619,7 +709,7 @@ impl StudioSession {
                     *s += track.clip[track.clip_cursor % len] * g;
                     track.clip_cursor = (track.clip_cursor + 1) % len;
                 }
-            } else {
+            } else if !track.host_rendered {
                 let step = track.tone_hz.clamp(20.0, 4_000.0) / rate;
                 let g = track.gain.clamp(0.0, 2.0);
                 for s in out.iter_mut() {
@@ -665,7 +755,18 @@ impl MethodModule for StudioRpcModule {
                     .and_then(Value::as_str)
                     .unwrap_or("familiar:gain");
                 let id = s.generate_track(name, tone_hz, plugin_id)?;
-                Ok(json!({ "trackId": id, "trackCount": s.tracks.len() }))
+                let resolved = s
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(|t| t.plugin_id.clone())
+                    .unwrap_or_default();
+                Ok(json!({
+                    "trackId": id,
+                    "trackCount": s.tracks.len(),
+                    "pluginId": resolved,
+                    "instrument": s.web_instrument_info(&resolved),
+                }))
             }
             "track.choose_preset" => {
                 let track_id = params.get("trackId").and_then(Value::as_u64).unwrap_or(0) as u32;
@@ -683,7 +784,11 @@ impl MethodModule for StudioRpcModule {
                     .and_then(Value::as_str)
                     .unwrap_or("familiar:gain");
                 let resolved = s.choose_plugin(track_id, plugin_id)?;
-                Ok(json!({ "trackId": track_id, "pluginId": resolved }))
+                Ok(json!({
+                    "trackId": track_id,
+                    "pluginId": resolved,
+                    "instrument": s.web_instrument_info(&resolved),
+                }))
             }
             "track.freeze" => {
                 let track_id = params.get("trackId").and_then(Value::as_u64).unwrap_or(1) as u32;
@@ -755,6 +860,17 @@ impl MethodModule for StudioRpcModule {
                 let (track_id, frames) = s.commit_recording_to_track(name)?;
                 Ok(json!({ "trackId": track_id, "frames": frames }))
             }
+            "track.list" => Ok(json!({
+                "tracks": s.tracks.iter().map(|t| json!({
+                    "trackId": t.id,
+                    "name": t.name,
+                    "pluginId": t.plugin_id,
+                    "hostRendered": t.host_rendered,
+                    "presetId": t.preset_id,
+                    "presetGeneration": t.preset_generation,
+                    "frozen": t.frozen,
+                })).collect::<Vec<_>>(),
+            })),
             "state" => Ok(json!({
                 "tracks": s.tracks.len(),
                 "scenes": s.scenes.len(),

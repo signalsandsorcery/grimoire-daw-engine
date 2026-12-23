@@ -194,6 +194,10 @@ pub struct TrackRecord {
     pub solo: bool,
     /// Chosen plugin ID.
     pub plugin_id: String,
+    /// Preset chosen for the track's web instrument (a `preset-manifest.json` id), if any. Absent in documents
+    /// written before presets were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
     /// Whether this track is frozen.
     pub frozen: bool,
     /// Optional CAS SHA-256 of frozen audio stem.
@@ -510,6 +514,7 @@ impl SaasStorage {
                 muted: false,
                 solo: false,
                 plugin_id: "familiar:gain".to_owned(),
+                preset_id: None,
                 frozen: false,
                 frozen_blob_sha256: None,
                 clip_blob_sha256: None,
@@ -836,6 +841,7 @@ impl SaasStorage {
                     muted: false,
                     solo: false,
                     plugin_id: resolved_plugin.clone(),
+                    preset_id: None,
                     frozen: false,
                     frozen_blob_sha256: None,
                     clip_blob_sha256: None,
@@ -876,9 +882,38 @@ impl SaasStorage {
                     .iter_mut()
                     .find(|t| t.id == track_id)
                     .ok_or_else(|| ApiError::NotFound(format!("track {track_id} not found")))?;
+                if track.plugin_id != resolved {
+                    track.preset_id = None;
+                }
                 track.plugin_id = resolved.clone();
                 result = json!({ "trackId": track_id, "pluginId": resolved });
                 summary = format!("Chose plugin '{resolved}' on track {track_id}");
+            }
+            "choose_preset" | "studio.track.choose_preset" => {
+                let track_id = params.get("trackId").and_then(Value::as_u64).unwrap_or(1) as u32;
+                let preset_id = params
+                    .get("presetId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                if preset_id.is_empty() || preset_id.len() > 512 {
+                    return Err(ApiError::BadRequest("a preset id is 1 to 512 bytes".into()));
+                }
+                let track = detail
+                    .mixer_graph
+                    .tracks
+                    .iter_mut()
+                    .find(|t| t.id == track_id)
+                    .ok_or_else(|| ApiError::NotFound(format!("track {track_id} not found")))?;
+                if !self.is_web_instrument(&track.plugin_id) {
+                    return Err(ApiError::BadRequest(format!(
+                        "track {track_id} plays '{}', which has no presets",
+                        track.plugin_id
+                    )));
+                }
+                track.preset_id = Some(preset_id.clone());
+                result = json!({ "trackId": track_id, "presetId": preset_id });
+                summary = format!("Chose preset '{preset_id}' on track {track_id}");
             }
             "freeze_track" | "studio.track.freeze" => {
                 let track_id = params.get("trackId").and_then(Value::as_u64).unwrap_or(1) as u32;
@@ -888,18 +923,33 @@ impl SaasStorage {
                     .iter()
                     .position(|t| t.id == track_id)
                     .ok_or_else(|| ApiError::NotFound(format!("track {track_id} not found")))?;
-                let (tone_hz, gain) = {
+                let (tone_hz, gain, plugin_id) = {
                     let t = &detail.mixer_graph.tracks[track_idx];
-                    (t.tone_hz, t.gain)
+                    (t.tone_hz, t.gain, t.plugin_id.clone())
                 };
-                let frozen_bytes = render_track_freeze_qoa(
-                    detail.project.sample_rate,
-                    tone_hz,
-                    gain,
-                    detail.mixer_graph.master_eq_hz,
-                )?;
-                let sha = sha256_hex(&frozen_bytes);
-                let _ = self.put_blob(identity, &sha, "qoa", "track_freeze", &frozen_bytes)?;
+                // A web instrument renders in the browser: the client uploads its freeze (WAV or QOA) as a blob and
+                // names it here. The server renders only its own tracks.
+                let sha = if let Some(sha) = params.get("blobSha256").and_then(Value::as_str) {
+                    let sha = sha.to_ascii_lowercase();
+                    if self.head_blob(&sha)?.is_none() {
+                        return Err(ApiError::NotFound(format!("blob {sha} not found")));
+                    }
+                    sha
+                } else if self.is_web_instrument(&plugin_id) {
+                    return Err(ApiError::BadRequest(format!(
+                        "track {track_id} plays the web instrument '{plugin_id}': upload its freeze and pass blobSha256"
+                    )));
+                } else {
+                    let frozen_bytes = render_track_freeze_qoa(
+                        detail.project.sample_rate,
+                        tone_hz,
+                        gain,
+                        detail.mixer_graph.master_eq_hz,
+                    )?;
+                    let sha = sha256_hex(&frozen_bytes);
+                    let _ = self.put_blob(identity, &sha, "qoa", "track_freeze", &frozen_bytes)?;
+                    sha
+                };
                 detail.mixer_graph.tracks[track_idx].frozen = true;
                 detail.mixer_graph.tracks[track_idx].frozen_blob_sha256 = Some(sha.clone());
                 result = json!({
@@ -1195,7 +1245,17 @@ impl SaasStorage {
     pub fn list_plugins(&self) -> Value {
         json!([
             { "id": "familiar:gain", "kind": "familiarWasm", "url": "/plugins/familiar_gain.wasm", "loadable": true },
-            { "id": "surge-xt-wasm", "kind": "familiarWasm", "url": "/plugins/familiar_gain.wasm", "loadable": true },
+            {
+                "id": grimoire_web::studio::SURGE_XT_WASM,
+                "kind": "webInstrument",
+                "instrumentId": "surge-xt",
+                "url": "/plugins/surge_headless.wasm",
+                "registerUrl": "/plugins/surge_headless.worklet.mjs",
+                "presetManifestUrl": "/patches/preset-manifest.json",
+                "license": "GPL-3.0-or-later",
+                "sourceUrl": "https://github.com/signalsandsorcery/surge-wasm-headless",
+                "loadable": true
+            },
             { "id": "wam2:dexed", "kind": "wam2", "url": "/wam2/dexed", "loadable": true },
             { "id": "vst3:surge-xt", "kind": "companionNative", "fallbackId": "surge-xt-wasm", "loadable": true },
             { "id": "vst3:native-only", "kind": "companionNative", "fallbackId": null, "loadable": false }
@@ -1234,11 +1294,11 @@ impl SaasStorage {
                 if tr.frozen
                     && let Some(sha) = &tr.frozen_blob_sha256
                     && let Ok(blob) = self.get_blob(sha, None)
-                    && let Ok(decoded) = qoa::decode_qoa(&blob.bytes)
-                    && let Some(ch0) = decoded.channels.into_iter().next()
+                    && let Ok(ch0) = decode_mono_audio(&blob.bytes)
                 {
                     frozen_audio = ch0;
                 }
+                let host_rendered = st.is_web_instrument(&tr.plugin_id);
                 if let Some(sha) = &tr.clip_blob_sha256
                     && let Ok(blob) = self.get_blob(sha, None)
                     && let Ok(ch0) = decode_mono_audio(&blob.bytes)
@@ -1253,15 +1313,15 @@ impl SaasStorage {
                     muted: tr.muted,
                     solo: tr.solo,
                     plugin_id: tr.plugin_id.clone(),
+                    host_rendered,
                     frozen: tr.frozen && !frozen_audio.is_empty(),
                     frozen_audio,
                     frozen_cursor: 0,
                     phase: 0.0,
                     clip,
                     clip_cursor: 0,
-                    // The server store does not keep a track's web preset yet; a restored track starts without one.
-                    preset_id: None,
-                    preset_generation: 0,
+                    preset_generation: u64::from(tr.preset_id.is_some()),
+                    preset_id: tr.preset_id.clone(),
                 });
             }
         }
@@ -1338,6 +1398,13 @@ impl SaasStorage {
         )))
     }
 
+    fn is_web_instrument(&self, plugin_id: &str) -> bool {
+        matches!(
+            self.plugin_host.source(plugin_id),
+            Some(WebPluginSource::WebInstrument { .. })
+        )
+    }
+
     fn resolve_plugin_id(&self, plugin_id: &str) -> Result<String, ApiError> {
         let res = self
             .plugin_host
@@ -1346,6 +1413,7 @@ impl SaasStorage {
         match res {
             LoadResolution::InWorkletWasm { .. }
             | LoadResolution::InBrowserWam2 { .. }
+            | LoadResolution::InBrowserInstrument { .. }
             | LoadResolution::ViaCompanionBridge { .. } => Ok(plugin_id.to_owned()),
             LoadResolution::Unavailable {
                 fallback_id: Some(fb),
@@ -1426,10 +1494,8 @@ fn default_plugin_host() -> WebPluginHost {
         },
     );
     host.register(
-        "surge-xt-wasm",
-        WebPluginSource::FamiliarWasm {
-            module_uri: "/plugins/familiar_gain.wasm".into(),
-        },
+        grimoire_web::studio::SURGE_XT_WASM,
+        grimoire_web::studio::surge_xt_web_instrument(),
     );
     host.register(
         "wam2:dexed",

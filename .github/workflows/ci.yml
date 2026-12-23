@@ -76,7 +76,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test crates/grimoire-web/web/instrument-slot.test.mjs crates/grimoire-web/web/instrument-host.test.mjs
+      - run: node --test crates/grimoire-web/web/instrument-slot.test.mjs crates/grimoire-web/web/instrument-host.test.mjs crates/grimoire-web/web/instrument-presets.test.mjs
   # crates/grimoire-web/sampler is its own small workspace: the engine a browser client loads when it does not ship
   # the full one. This job builds it the way its README says, prints what the file exports and checks that against
   # exports.txt, so a client can rely on the functions a commit provides.

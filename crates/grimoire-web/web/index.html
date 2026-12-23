@@ -76,6 +76,27 @@
     <pre id="log">Click Play to start AudioContext + AudioWorklet...</pre>
   </div>
 
+  <div class="card" id="surgeCard">
+    <div class="row">
+      <strong>Surge XT</strong>
+      <span id="surgeStatus" class="sub" style="margin:0">no Surge track yet</span>
+    </div>
+    <div class="row">
+      <button id="surgeTrackBtn">New Surge Track</button>
+      <select id="surgeRole"><option value="">any role</option></select>
+      <select id="surgePreset"></select>
+      <button id="surgeShuffleBtn" class="secondary">Shuffle</button>
+      <button id="surgeHoldBtn" class="secondary">Hold C4</button>
+      <button id="surgeFreezeBtn" class="secondary">&#10052; Freeze</button>
+      <button id="surgeUnfreezeBtn" class="secondary">Unfreeze</button>
+    </div>
+    <div class="sub" style="margin:0">
+      Runs the Surge XT synthesizer compiled to WebAssembly, loaded at runtime (GPL-3.0-or-later;
+      <a href="https://github.com/signalsandsorcery/surge-wasm-headless" style="color:#9fb3ff">source</a>).
+      Needs a cross-origin-isolated page.
+    </div>
+  </div>
+
   <script type="module" src="/app.js"></script>
 </body>
 </html>

@@ -106,3 +106,38 @@ test("a host refuses to start without SharedArrayBuffer isolation", () => {
     else globalThis.crossOriginIsolated = saved;
   }
 });
+
+test("stop fades the instrument out, forgets held notes and discards a load in flight", async () => {
+  const posted = [];
+  const workers = [];
+  const fakeRing = {
+    ASAP: -1,
+    createAudioRingBuffer: () => new SharedArrayBuffer(64),
+    createEventRingBuffer: () => new SharedArrayBuffer(64),
+    EventRing: class {
+      push() {
+        return true;
+      }
+    },
+  };
+  const host = new WorkerInstrumentHost({
+    ring: fakeRing,
+    port: { postMessage: (m) => posted.push(m) },
+    workerUrl: "w.js",
+    createWorker: () => {
+      const w = { sent: [], postMessage: (m) => w.sent.push(m), terminate() {} };
+      workers.push(w);
+      return w;
+    },
+  });
+  const loading = host.loadPreset(new ArrayBuffer(4));
+  host.noteOn(60);
+  host.stop();
+  assert.deepEqual(posted, [{ type: "instrumentStop" }]);
+  workers[0].onmessage({ data: { type: "ready" } });
+  const r = await loading;
+  assert.equal(r.superseded, true);
+  assert.deepEqual(workers[0].sent.at(-1), { type: "stop" });
+  assert.equal(host.held.size, 0);
+  assert.equal(posted.length, 1, "a superseded load never reaches the worklet");
+});
