@@ -17,6 +17,24 @@ pub enum AdapterError {
     Store(CommitError),
 }
 
+impl std::fmt::Display for AdapterError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AdapterError::Core(e) => write!(f, "the project refused the commit: {e}"),
+            AdapterError::Store(e) => write!(f, "the store refused the commit: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for AdapterError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            AdapterError::Core(e) => Some(e),
+            AdapterError::Store(e) => Some(e),
+        }
+    }
+}
+
 /// Bridges `GrimoireCore` `begin_commit`/`ack_commit` to a live `tapestry_store::Store<I>`.
 pub struct TapestryCommitAdapter;
 
@@ -191,5 +209,16 @@ mod tests {
         .unwrap();
         assert!(matches!(tx3, TxStatus::Committed { .. }));
         reopened.close().unwrap();
+    }
+
+    #[test]
+    fn an_error_says_who_refused_and_keeps_the_cause() {
+        use std::error::Error;
+        let e = AdapterError::Core(CoreError::NoProjectOpen);
+        assert_eq!(
+            e.to_string(),
+            "the project refused the commit: no project is open"
+        );
+        assert_eq!(e.source().unwrap().to_string(), "no project is open");
     }
 }

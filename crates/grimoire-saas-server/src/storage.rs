@@ -41,6 +41,27 @@ pub enum ApiError {
     Internal(String),
 }
 
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (code, reason) = self.status();
+        match self {
+            Self::BadRequest(words)
+            | Self::Forbidden(words)
+            | Self::NotFound(words)
+            | Self::Internal(words) => write!(f, "{code} {reason}: {words}"),
+            Self::Conflict {
+                actual_generation,
+                message,
+            } => write!(
+                f,
+                "{code} {reason}: {message} (the project is at generation {actual_generation}: load it and try again)"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ApiError {}
+
 impl ApiError {
     /// HTTP status code and reason phrase.
     pub fn status(&self) -> (u16, &'static str) {
