@@ -18,6 +18,8 @@ import {
   WEB_INSTRUMENT_ABI_V1,
   findInstrument,
   instantiateEmscripten,
+  utf8Decode,
+  utf8Encode,
   isSafeAssetPath,
   renderOffline,
 } from "./instrument-slot.js";
@@ -194,4 +196,12 @@ test("a real instrument through the registry, a preset swap and offline renderin
   assert.ok(jump < 0.5, `no click at the swap (largest step ${jump})`);
   assert.equal(slot.takeRetired().length, 1);
   console.log(`preset load ${a.loadMs.toFixed(2)} ms and ${b.loadMs.toFixed(2)} ms`);
+});
+
+test("strings cross the ABI as UTF-8 without TextEncoder (absent in worklets)", () => {
+  for (const text of ["", "Keys/Church.fxp", "wavetables/Ünïcode/→ 🎹.wav"]) {
+    const bytes = utf8Encode(text);
+    assert.deepEqual(bytes, new TextEncoder().encode(text));
+    assert.equal(utf8Decode(bytes), text);
+  }
 });

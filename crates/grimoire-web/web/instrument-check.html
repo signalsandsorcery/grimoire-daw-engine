@@ -1,0 +1,78 @@
+<!doctype html>
+<!-- Web instrument check (MIT): renders one note through a registered WEB_INSTRUMENT_ABI_V1 instrument inside a real
+     AudioWorklet, offline, and reports level, finiteness and render speed. Query parameters:
+     register (registration module URL), wasm (module URL), preset (preset file URL), id (registry id). -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Instrument check: running</title>
+  <style>body { font: 14px system-ui; margin: 2em; } pre { background: #f4f4f4; padding: 1em; } button { font-size: 16px; }</style>
+</head>
+<body>
+  <h1>Web instrument check</h1>
+  <p id="status">Rendering offline…</p>
+  <pre id="result"></pre>
+  <button id="play" disabled>Play the render</button>
+  <script type="module">
+    const q = new URLSearchParams(location.search);
+    const id = q.get("id") || "surge-xt";
+    const register = q.get("register") || "/plugins/surge_headless.worklet.mjs";
+    const wasmUrl = q.get("wasm") || "/plugins/surge_headless.wasm";
+    const presetUrl = q.get("preset");
+    const sr = 48000;
+    const seconds = 2;
+    const out = document.getElementById("result");
+    const finish = (pass, report) => {
+      document.title = "Instrument check: " + (pass ? "PASS" : "FAIL");
+      document.getElementById("status").textContent = pass ? "PASS" : "FAIL";
+      out.textContent = JSON.stringify(report, null, 2);
+    };
+    try {
+      const ctx = new OfflineAudioContext(2, sr * seconds, sr);
+      await ctx.audioWorklet.addModule(register);
+      await ctx.audioWorklet.addModule("/instrument-check-processor.js");
+      const wasmModule = await WebAssembly.compile(await (await fetch(wasmUrl)).arrayBuffer());
+      const preset = presetUrl ? await (await fetch(presetUrl)).arrayBuffer() : null;
+      const node = new AudioWorkletNode(ctx, "instrument-check", {
+        numberOfInputs: 0,
+        outputChannelCount: [2],
+        processorOptions: { id, wasmModule, preset },
+      });
+      const faults = [];
+      const ready = await new Promise((resolve, reject) => {
+        node.port.onmessage = (e) => {
+          if (e.data.type === "ready") resolve(e.data);
+          else if (e.data.type === "error") reject(new Error(e.data.message));
+          else if (e.data.type === "fault") faults.push(e.data.message);
+        };
+      });
+      node.connect(ctx.destination);
+      const t0 = performance.now();
+      const buffer = await ctx.startRendering();
+      const renderMs = performance.now() - t0;
+      const report = { ...ready, preset: presetUrl, faults, renderMs: +renderMs.toFixed(1), realtimeFactor: +((seconds * 1000) / renderMs).toFixed(1) };
+      let pass = faults.length === 0;
+      for (let c = 0; c < 2; c++) {
+        const d = buffer.getChannelData(c);
+        let sum = 0, peak = 0, bad = 0;
+        for (const s of d) { if (!Number.isFinite(s)) { bad++; continue; } sum += s * s; peak = Math.max(peak, Math.abs(s)); }
+        const rms = Math.sqrt(sum / d.length);
+        report["ch" + c] = { rms: +rms.toFixed(4), peak: +peak.toFixed(4), nonFinite: bad };
+        pass = pass && bad === 0 && rms > 1e-3;
+      }
+      finish(pass, report);
+      const play = document.getElementById("play");
+      play.disabled = false;
+      play.onclick = () => {
+        const live = new AudioContext({ sampleRate: sr });
+        const src = live.createBufferSource();
+        src.buffer = buffer;
+        src.connect(live.destination);
+        src.start();
+      };
+    } catch (e) {
+      finish(false, { error: String(e && e.stack ? e.stack : e) });
+    }
+  </script>
+</body>
+</html>

@@ -20,6 +20,32 @@ export const MIDI_QUEUE = 1024;
 const NONE = Object.freeze([]);
 
 /** An instrument trapped (a WebAssembly.RuntimeError inside its memory). Only its slot is affected. */
+// AudioWorkletGlobalScope has no TextEncoder/TextDecoder, so strings crossing the ABI use these.
+export function utf8Encode(text) {
+  const out = [];
+  for (const ch of text) {
+    const c = ch.codePointAt(0);
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+    else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+  }
+  return Uint8Array.from(out);
+}
+
+export function utf8Decode(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; ) {
+    const b = bytes[i];
+    const n = b < 0x80 ? 1 : b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : b >= 0xc0 ? 2 : 1;
+    let c = n === 1 ? (b < 0x80 ? b : 0xfffd) : b & (0xff >> (n + 1));
+    for (let k = 1; k < n; k++) c = (c << 6) | ((bytes[i + k] ?? 0x80) & 63);
+    s += String.fromCodePoint(c > 0x10ffff ? 0xfffd : c);
+    i += n;
+  }
+  return s;
+}
+
 export class InstrumentTrap extends Error {
   constructor(cause) {
     super("the instrument trapped and is silenced: " + String(cause && cause.message ? cause.message : cause));
@@ -92,17 +118,24 @@ export class InstrumentInstance {
     this.malloc = fn("malloc");
     this.free = fn("free");
     const info = mod._wasm_synth_source_info || mod.wasm_synth_source_info;
+    this.lastErrorFn = mod._wasm_synth_last_error || mod.wasm_synth_last_error || null;
     this.block = fn("wasm_synth_get_block_size")();
     if (!(this.block >= 1 && this.block <= MAX_BLOCK)) {
       throw new Error(`the instrument renders blocks of ${this.block} frames; this host serves 1 to ${MAX_BLOCK}`);
     }
     this.handle = this.create(sampleRate);
-    if (!this.handle) throw new Error("the instrument could not create an instance");
+    if (!this.handle) throw new Error(`the instrument could not create an instance${this.lastError()}`);
     this.bufL = this.malloc(this.block * 4);
     this.bufR = this.malloc(this.block * 4);
     this.trapped = false;
     this.sourceInfo = info ? this.readCString(info()) : null;
     this.polyFn(this.handle, polyphony);
+  }
+
+  /** ": <message>" for the last C++ exception the instrument caught at its ABI, or "" (optional export). */
+  lastError() {
+    const msg = this.lastErrorFn ? this.readCString(this.lastErrorFn()) : "";
+    return msg ? `: ${msg}` : "";
   }
 
   heapU8() {
@@ -117,7 +150,7 @@ export class InstrumentInstance {
     const heap = this.heapU8();
     let end = ptr;
     while (heap[end] !== 0) end++;
-    return new TextDecoder().decode(heap.subarray(ptr, end));
+    return utf8Decode(heap.subarray(ptr, end));
   }
 
   /** Copies `bytes` into the instrument's memory for one call; frees afterwards. Control thread only. */
@@ -133,7 +166,7 @@ export class InstrumentInstance {
 
   stageAsset(relPath, bytes) {
     if (!isSafeAssetPath(relPath)) throw new Error(`unsafe asset path "${relPath}"`);
-    const path = new TextEncoder().encode(relPath + "\0");
+    const path = utf8Encode(relPath + "\0");
     const ok = this.withBytes(path, (p) => this.withBytes(bytes, (b, n) => this.stageFn(p, b, n)));
     if (!ok) throw new Error(`the instrument refused the asset "${relPath}"`);
   }
@@ -149,7 +182,7 @@ export class InstrumentInstance {
   /** Loads a preset file (a VST2 .fxp chunk header may be present). Parses and allocates: not on a heard instance. */
   loadPreset(bytes) {
     const ok = this.withBytes(bytes, (b, n) => this.loadFn(this.handle, b, n));
-    if (!ok) throw new Error("the instrument could not read the preset");
+    if (!ok) throw new Error(`the instrument could not read the preset${this.lastError()}`);
   }
 
   midi(status, data1, data2) {
