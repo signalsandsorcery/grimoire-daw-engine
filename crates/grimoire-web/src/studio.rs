@@ -35,6 +35,10 @@ pub struct WebTrack {
     pub solo: bool,
     /// Chosen plugin ID (resolved via `SummonerWeb`).
     pub plugin_id: String,
+    /// Preset chosen for the track's instrument (a `preset-manifest.json` id), if any.
+    pub preset_id: Option<String>,
+    /// Bumped on every preset choice, so a host applying presets asynchronously can drop stale loads.
+    pub preset_generation: u64,
     /// Whether the track is currently frozen.
     pub frozen: bool,
     /// Frozen mono PCM buffer (played back when `frozen == true`).
@@ -159,6 +163,8 @@ impl StudioSession {
             muted: false,
             solo: false,
             plugin_id: "familiar:gain".into(),
+            preset_id: None,
+            preset_generation: 0,
             frozen: false,
             frozen_audio: Vec::new(),
             frozen_cursor: 0,
@@ -210,6 +216,8 @@ impl StudioSession {
             muted: false,
             solo: false,
             plugin_id: resolved,
+            preset_id: None,
+            preset_generation: 0,
             frozen: false,
             frozen_audio: Vec::new(),
             frozen_cursor: 0,
@@ -263,6 +271,28 @@ impl StudioSession {
             })?;
         track.plugin_id = resolved.clone();
         Ok(resolved)
+    }
+
+    /// Chooses `preset_id` for `track_id`'s instrument and returns the choice's generation.
+    ///
+    /// The engine only records the choice. The host fetches the preset and its assets, loads them into a standby
+    /// instrument instance and crossfades to it; it applies a load only if its generation is still the track's.
+    pub fn choose_preset(&mut self, track_id: u32, preset_id: &str) -> Result<u64, CoreError> {
+        if preset_id.is_empty() || preset_id.len() > 512 {
+            return Err(CoreError::Unsupported {
+                reason: "a preset id is 1 to 512 bytes".into(),
+            });
+        }
+        let track = self
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track_id)
+            .ok_or_else(|| CoreError::Unsupported {
+                reason: format!("unknown track {track_id}"),
+            })?;
+        track.preset_id = Some(preset_id.to_string());
+        track.preset_generation += 1;
+        Ok(track.preset_generation)
     }
 
     fn resolve_effective_plugin(&self, plugin_id: &str) -> Result<String, CoreError> {
@@ -510,6 +540,8 @@ impl StudioSession {
             muted: false,
             solo: false,
             plugin_id: "familiar:gain".into(),
+            preset_id: None,
+            preset_generation: 0,
             frozen: false,
             frozen_audio: Vec::new(),
             frozen_cursor: 0,
@@ -634,6 +666,15 @@ impl MethodModule for StudioRpcModule {
                     .unwrap_or("familiar:gain");
                 let id = s.generate_track(name, tone_hz, plugin_id)?;
                 Ok(json!({ "trackId": id, "trackCount": s.tracks.len() }))
+            }
+            "track.choose_preset" => {
+                let track_id = params.get("trackId").and_then(Value::as_u64).unwrap_or(0) as u32;
+                let preset_id = params
+                    .get("presetId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let generation = s.choose_preset(track_id, preset_id)?;
+                Ok(json!({ "trackId": track_id, "presetId": preset_id, "generation": generation }))
             }
             "track.choose_plugin" => {
                 let track_id = params.get("trackId").and_then(Value::as_u64).unwrap_or(1) as u32;

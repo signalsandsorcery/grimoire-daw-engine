@@ -1259,6 +1259,9 @@ impl SaasStorage {
                     phase: 0.0,
                     clip,
                     clip_cursor: 0,
+                    // The server store does not keep a track's web preset yet; a restored track starts without one.
+                    preset_id: None,
+                    preset_generation: 0,
                 });
             }
         }
