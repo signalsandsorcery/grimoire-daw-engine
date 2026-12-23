@@ -414,6 +414,38 @@ fn web_studio_choose_plugin_fallback_and_native_only_refusal() {
 }
 
 #[test]
+fn web_choosing_a_preset_records_it_with_a_generation_that_grows() {
+    let mut eng = WebEngine::new(48_000);
+    let rpc = |eng: &mut WebEngine, req: &str| {
+        std::str::from_utf8(eng.handle_rpc(req)).unwrap().to_owned()
+    };
+    for (id, preset, generation) in [(1, "Keys/Church", 1), (2, "Pads/Bell Pad", 2)] {
+        let req = format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"studio.track.choose_preset","params":{{"trackId":1,"presetId":"{preset}"}}}}"#
+        );
+        let res: serde_json::Value = serde_json::from_str(&rpc(&mut eng, &req)).unwrap();
+        assert_eq!(res["result"]["generation"], generation, "{res}");
+        assert_eq!(res["result"]["presetId"], preset);
+    }
+    let track = eng.studio().borrow().tracks[0].clone();
+    assert_eq!(
+        (track.preset_id.as_deref(), track.preset_generation),
+        (Some("Pads/Bell Pad"), 2)
+    );
+    for bad in [
+        r#"{"jsonrpc":"2.0","id":3,"method":"studio.track.choose_preset","params":{"trackId":9,"presetId":"x"}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"studio.track.choose_preset","params":{"trackId":1,"presetId":""}}"#,
+    ] {
+        assert!(rpc(&mut eng, bad).contains("-32001"), "{bad}");
+    }
+    assert_eq!(
+        eng.studio().borrow().tracks[0].preset_generation,
+        2,
+        "a refused choice changes nothing"
+    );
+}
+
+#[test]
 fn web_studio_scene_launch_and_frozen_track_drive_live_leyline_render() {
     let mut eng = WebEngine::new(48_000);
     {

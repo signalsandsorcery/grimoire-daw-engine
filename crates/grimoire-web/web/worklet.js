@@ -1,3 +1,5 @@
+import { InstrumentInstance, InstrumentSlot, findInstrument, instantiateEmscripten } from "./instrument-slot.js";
+
 class GrimoireWorkletProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
@@ -7,6 +9,13 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
     this.pluginMem = null;
     this.counter = 0;
     this.pendingMessages = [];
+    // A web instrument (WEB_INSTRUMENT_ABI_V1) in its own WebAssembly instance, mixed after the engine.
+    this.instrument = new InstrumentSlot({
+      onFault: (e) => this.port.postMessage({ type: "instrumentFault", message: String(e.message || e) }),
+    });
+    this.instrumentLoaded = false;
+    this.instL = new Float32Array(128);
+    this.instR = new Float32Array(128);
 
     const opts = (options && options.processorOptions) || {};
     const wasmBytes = opts.wasmBytes;
@@ -61,8 +70,36 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
         this.port.postMessage({ type: "snapshot", revision: String(rev) });
       } else if (msg.type === "noteOn") {
         this.exports.grimoire_note_on(msg.key & 0x7f, msg.velocity & 0x7f);
+        if (this.instrumentLoaded) this.instrument.queueMidi(0, 0x90, msg.key, msg.velocity);
       } else if (msg.type === "noteOff") {
         this.exports.grimoire_note_off(msg.key & 0x7f);
+        if (this.instrumentLoaded) this.instrument.queueMidi(0, 0x80, msg.key, 0);
+      } else if (msg.type === "instrumentMidi") {
+        this.instrument.queueMidi(msg.frame | 0, msg.status, msg.data1, msg.data2);
+      } else if (msg.type === "loadInstrument") {
+        // { id, wasmModule: WebAssembly.Module, preset: ArrayBuffer, assets: [{ path, bytes }] }. The instrument's
+        // registration module must have been added to this scope with audioWorklet.addModule first. Loading parses
+        // the preset on this thread: do it before playback, or expect one late quantum.
+        const t0 = currentTime;
+        const started = Date.now();
+        instantiateEmscripten(findInstrument(msg.id).create, msg.wasmModule)
+          .then((mod) => {
+            const inst = new InstrumentInstance(mod, this.rate, { polyphony: msg.polyphony || 16 });
+            for (const a of msg.assets || []) inst.stageAsset(a.path, new Uint8Array(a.bytes));
+            if ((msg.assets || []).length) inst.refreshAssets();
+            if (msg.preset) inst.loadPreset(new Uint8Array(msg.preset));
+            this.instrument.swapTo(inst);
+            this.instrumentLoaded = true;
+            this.port.postMessage({
+              type: "instrumentLoaded",
+              id: msg.id,
+              requestId: msg.requestId,
+              sourceInfo: inst.sourceInfo,
+              loadMs: Date.now() - started,
+              at: t0,
+            });
+          })
+          .catch((err) => this.port.postMessage({ type: "error", message: String(err) }));
       } else if (msg.type === "recordArm") {
         this.exports.grimoire_record_arm(msg.armed ? 1 : 0);
       } else if (msg.type === "loadPluginWasm" && msg.wasmBytes) {
@@ -132,6 +169,17 @@ class GrimoireWorkletProcessor extends AudioWorkletProcessor {
           out[1].set(new Float32Array(buf, p.familiar_out_ptr(1), rendered));
         }
       }
+    }
+
+    if (this.instrumentLoaded && rendered > 0) {
+      const l = this.instL.subarray(0, rendered);
+      const r = this.instR.subarray(0, rendered);
+      this.instrument.render(l, r);
+      for (let i = 0; i < rendered; i++) {
+        out[0][i] += l[i];
+        if (out.length > 1) out[1][i] += r[i];
+      }
+      for (const old of this.instrument.takeRetired()) old.destroy();
     }
 
     if ((++this.counter & 7) === 0) {
