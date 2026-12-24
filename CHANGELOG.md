@@ -2,7 +2,7 @@
 
 Changes to `grimoire-core`, the crate published from this repository. It is before 1.0: a minor release may change the public API.
 
-## Unreleased
+## 0.2.0 (2026-12-24)
 
 ### Added
 
