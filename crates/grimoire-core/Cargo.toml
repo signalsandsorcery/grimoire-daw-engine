@@ -10,7 +10,7 @@ publish.workspace = true
 readme = "../../README.md"
 categories = ["multimedia::audio"]
 keywords = ["audio", "daw", "engine", "sans-io"]
-description = "Host-driven, sans-thread DAW engine core: typed commands, opaque storage IDs, bounded cooperative work, and split storage transactions."
+description = "The core of a DAW engine, without threads or devices of its own: your program sends it typed commands, gives it time to work and does the storing"
 
 [dependencies]
 orrery-time = "0.4.0"
