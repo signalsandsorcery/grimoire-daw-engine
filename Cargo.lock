@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "cantrips"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "libm",
 ]
@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "familiar-gain-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "familiar-wasm-abi",
 ]
@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "grimoire-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "familiar-wasm-abi",
  "leyline",
@@ -103,7 +103,7 @@ dependencies = [
 
 [[package]]
 name = "grimoire-rpc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "grimoire-core",
  "serde",
@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "grimoire-saas-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cantrips",
  "familiar-wasm-abi",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "grimoire-tapestry-bridge"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "grimoire-core",
  "tapestry-opfs",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "grimoire-web"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cantrips",
  "familiar-wasm-abi",
@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "procession"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "orrery-time",
 ]
