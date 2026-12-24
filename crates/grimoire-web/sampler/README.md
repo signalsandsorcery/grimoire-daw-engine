@@ -83,8 +83,10 @@ node.port.postMessage({ type: 'launch', revision: 1, frame, beat: 0 });
 
 Times use 960,000,000 ticks per quarter note and millionths of a BPM.
 Round each absolute position to the nearest frame with ties forward. Each block
-owns `[currentFrame, currentFrame + 128)`. Releases precede retriggers at the
-same frame, and coincident attacks keep submission order. Plans accept up to
+owns `[currentFrame, currentFrame + 128)`. When Chrome repeats that number for a
+new block, the voice counts on by itself until the number is right again. It
+waits for a number that stays behind, and goes on where one is that is ahead.
+Releases precede retriggers at the same frame, and coincident attacks keep submission order. Plans accept up to
 4,096 notes. A rejected plan, render error or late command is reported to the
 host. A late command skips elapsed attacks. A stalled UI can delay a new
 command until it is sent, while an already launched loop keeps running.
