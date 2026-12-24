@@ -4,22 +4,24 @@
   <img src="docs/images/daw-engine.png" alt="Grimoire illustration for the Signals &amp; Sorcery DAW engine" width="540">
 </p>
 
-**The headless Rust DAW engine prototype for Signals & Sorcery.** Start here to see how the audio components fit together, and follow the source for the implementation available today.
+**The headless Rust DAW engine of Signals & Sorcery.** Start here to see how the audio components fit together.
 
-Part of [Signals & Sorcery](https://signalsandsorcery.com/), a platform for creating and playing interactive music. Grimoire is the engine prototype that assembles its open-source audio components, and a separate UI can drive it over JSON-RPC.
+**Status: [Developer preview](https://signalsandsorcery.com/components/#what-the-status-means).** It runs, and its protocol is still growing: the place to explore it and to build with us.
+
+Part of [Signals & Sorcery](https://signalsandsorcery.com/), a platform for creating and playing interactive music. Grimoire is the engine that assembles its open-source audio components, and a separate UI can drive it over JSON-RPC.
 
 [Engine guide](https://signalsandsorcery.com/components/grimoire-daw-engine/) · [Component catalog](https://signalsandsorcery.com/components/) · [Build an audio app](https://signalsandsorcery.com/build-audio-apps/) · [Studio](https://github.com/signalsandsorcery/studio)
 
 ## Start with the source
 
-The public workspace is an early implementation. The checked-in source is the current reference for supported APIs.
+The checked-in source is the current reference for the supported methods.
 
 | Entry point | What it contains |
 | --- | --- |
 | [Engine core](crates/grimoire-core/) | Rust engine code and tests. |
 | [JSON-RPC layer](crates/grimoire-rpc/src/lib.rs) | Request handling and the supported headless methods. |
 | [Tapestry bridge](crates/grimoire-tapestry-bridge/) | Integration between the engine and session data. |
-| [Browser prototype](crates/grimoire-web/) | WebAssembly and AudioWorklet experiments. |
+| [Browser version](crates/grimoire-web/) | The engine in WebAssembly and an AudioWorklet. |
 | [Local HTTP server](crates/grimoire-saas-server/src/main.rs) | The developer server entry point. |
 | [Gain example](crates/familiar-gain-wasm/) | An example WebAssembly processor. |
 
