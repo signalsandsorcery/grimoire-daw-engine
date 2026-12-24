@@ -64,6 +64,7 @@
           <select id="pluginSelect">
             <option value="familiar:gain">familiar:gain</option>
             <option value="wam2:dexed">wam2:dexed</option>
+            <option value="surge-xt-wasm">surge-xt-wasm</option>
             <option value="vst3:surge-xt">vst3:surge-xt (fallback)</option>
             <option value="vst3:native-only">vst3:native-only</option>
           </select>
@@ -80,6 +81,20 @@
         <button id="genTrackBtn">Generate Track</button>
       </div>
       <div id="trackList" class="track-list"></div>
+    </section>
+
+    <section class="card span-2">
+      <h2>Surge XT (web instrument · GPL-3.0-or-later, loaded at runtime)</h2>
+      <div class="row">
+        <button id="surgeTrackBtn">New Surge Track</button>
+        <select id="surgeRole"><option value="">any role</option></select>
+        <select id="surgePreset"></select>
+        <button id="surgeShuffleBtn" class="secondary">Shuffle</button>
+        <button id="surgeHoldBtn" class="secondary">Hold C4</button>
+        <button id="surgeFreezeBtn" class="secondary">❄ Freeze &amp; Upload Stem</button>
+        <button id="surgeUnfreezeBtn" class="secondary">Unfreeze</button>
+      </div>
+      <div class="row"><span id="surgeStatus" class="badge">No Surge track</span></div>
     </section>
 
     <section class="card">

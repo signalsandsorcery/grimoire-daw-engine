@@ -32,11 +32,21 @@ impl RunningServer {
         data_dir: &Path,
         auth: Arc<dyn IdentityVerifier>,
     ) -> Result<Self, String> {
+        Self::start_with_assets(bind_addr, data_dir, auth, AssetPaths::discover())
+    }
+
+    /// Starts the Studio SaaS server with explicit static [`AssetPaths`].
+    pub fn start_with_assets(
+        bind_addr: &str,
+        data_dir: &Path,
+        auth: Arc<dyn IdentityVerifier>,
+        assets: AssetPaths,
+    ) -> Result<Self, String> {
         let storage = Arc::new(SaasStorage::open(data_dir)?);
         let state = Arc::new(ServerState {
             storage,
             auth,
-            assets: AssetPaths::discover(),
+            assets,
         });
 
         let listener =

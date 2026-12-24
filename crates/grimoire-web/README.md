@@ -29,6 +29,18 @@ plugin and preset.
 The engine never renders a web instrument's sound itself (`WebTrack::host_rendered`); `studio.track.freeze` refuses
 such a track, and `grimoire-saas-server` takes its freeze as an uploaded blob (`blobSha256`).
 
+`grimoire-saas-server` hosts the same bundle on its own origin, with the same variables: `/plugins/<file>` from
+`GRIMOIRE_WEB_INSTRUMENTS` (flat, no subdirectories) and `/patches/<path>` from `GRIMOIRE_WEB_PRESETS`, both
+path-checked and with the COOP/COEP headers. A cross-origin-isolated page cannot load GitHub release assets
+directly, so a deployment copies the release's `plugins/` and `patches/` beside the server.
+
+Its page (`crates/grimoire-saas-server/web/`) has a **Surge XT** card too: the server records the track
+(`generate_track`) and each preset (`choose_preset`); **❄ Freeze & Upload Stem** renders the phrase offline, encodes
+it as WAV, uploads it to the blob store (`PUT /api/v1/blobs/<sha256>`) and freezes the track with it
+(`freeze_track` with `blobSha256`), so the stem is saved with the project and its revisions. The server also serves
+the instrument modules (`/instrument-*.js`) and Aethergate's ring (`/lib/render-ring.js`, from the sibling checkout
+or `AETHERGATE_RING_JS`).
+
 ### Run it locally
 
 1. Build the engine and the server:

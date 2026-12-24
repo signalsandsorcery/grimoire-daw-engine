@@ -637,3 +637,166 @@ fn coop_coep_headers_present_on_app_and_api_routes() {
         );
     }
 }
+
+#[test]
+fn serves_runtime_instruments_and_presets_with_traversal_guard() {
+    use grimoire_saas_server::auth::LocalDevAuthProvider;
+    use grimoire_saas_server::http::AssetPaths;
+    use std::sync::Arc;
+
+    let dir = TempDir::new("assets");
+    let instruments = dir.path.join("plugins");
+    let presets = dir.path.join("patches");
+    fs::create_dir_all(&instruments).unwrap();
+    fs::create_dir_all(presets.join("patches_factory").join("Keys")).unwrap();
+    fs::write(instruments.join("surge_xt.wasm"), b"\0asm\x01\0\0\0").unwrap();
+    fs::write(instruments.join("surge_xt.mjs"), b"export default 1;").unwrap();
+    fs::write(presets.join("preset-manifest.json"), b"{\"presets\":[]}").unwrap();
+    fs::write(
+        presets
+            .join("patches_factory")
+            .join("Keys")
+            .join("Soft EP.fxp"),
+        b"CcnK",
+    )
+    .unwrap();
+    fs::write(dir.path.join("secret.txt"), b"nope").unwrap();
+
+    let mut assets = AssetPaths::discover();
+    assets.instruments_dir = Some(instruments);
+    assets.presets_dir = Some(presets);
+    let srv = RunningServer::start_with_assets(
+        "127.0.0.1:0",
+        &dir.path.join("data"),
+        Arc::new(LocalDevAuthProvider::default()),
+        assets,
+    )
+    .unwrap();
+    let addr = srv.addr();
+
+    for (path, mime, body) in [
+        (
+            "/plugins/surge_xt.wasm",
+            "application/wasm",
+            &b"\0asm\x01\0\0\0"[..],
+        ),
+        (
+            "/plugins/surge_xt.mjs",
+            "application/javascript; charset=utf-8",
+            &b"export default 1;"[..],
+        ),
+        (
+            "/patches/preset-manifest.json",
+            "application/json",
+            &b"{\"presets\":[]}"[..],
+        ),
+        (
+            "/patches/patches_factory/Keys/Soft%20EP.fxp",
+            "application/octet-stream",
+            &b"CcnK"[..],
+        ),
+    ] {
+        let (st, hdrs, resp) = http_req(addr, "GET", path, &[], &[]);
+        assert_eq!(st, 200, "path {path}");
+        assert_eq!(hdrs.get("content-type").map(String::as_str), Some(mime));
+        assert_eq!(
+            hdrs.get("cross-origin-embedder-policy").map(String::as_str),
+            Some("require-corp")
+        );
+        assert_eq!(resp, body, "path {path}");
+    }
+
+    for path in [
+        "/patches/../secret.txt",
+        "/patches/%2e%2e/secret.txt",
+        "/patches/patches_factory//Keys/Soft%20EP.fxp",
+        "/plugins/../secret.txt",
+        "/plugins/%2e%2e%2fsecret.txt",
+        "/plugins/sub/surge_xt.wasm",
+        "/plugins/missing.wasm",
+        "/patches/bad%zz",
+    ] {
+        let (st, _, resp) = http_req(addr, "GET", path, &[], &[]);
+        assert_eq!(st, 404, "path {path} must be rejected");
+        assert_ne!(resp, b"nope");
+    }
+}
+
+#[test]
+fn instrument_and_preset_routes_404_when_unconfigured() {
+    use grimoire_saas_server::auth::LocalDevAuthProvider;
+    use grimoire_saas_server::http::AssetPaths;
+    use std::sync::Arc;
+
+    let dir = TempDir::new("noassets");
+    let mut assets = AssetPaths::discover();
+    assets.instruments_dir = None;
+    assets.presets_dir = None;
+    let srv = RunningServer::start_with_assets(
+        "127.0.0.1:0",
+        &dir.path,
+        Arc::new(LocalDevAuthProvider::default()),
+        assets,
+    )
+    .unwrap();
+    for path in ["/plugins/surge_xt.wasm", "/patches/preset-manifest.json"] {
+        let (st, _, _) = http_req(srv.addr(), "GET", path, &[], &[]);
+        assert_eq!(st, 404, "path {path}");
+    }
+}
+
+#[test]
+fn worklet_module_imports_and_instrument_modules_are_served() {
+    use grimoire_saas_server::auth::LocalDevAuthProvider;
+    use grimoire_saas_server::http::AssetPaths;
+    use std::sync::Arc;
+
+    let dir = TempDir::new("modules");
+    let ring = dir.path.join("render-ring.js");
+    fs::write(&ring, b"export class AudioRing {}").unwrap();
+    let mut assets = AssetPaths::discover();
+    assets.ring_js = ring;
+    let srv = RunningServer::start_with_assets(
+        "127.0.0.1:0",
+        &dir.path.join("data"),
+        Arc::new(LocalDevAuthProvider::default()),
+        assets,
+    )
+    .unwrap();
+    let addr = srv.addr();
+
+    // Every relative module the worklet imports must be served, or `audioWorklet.addModule` fails.
+    let (st, _, worklet) = http_req(addr, "GET", "/worklet.js", &[], &[]);
+    assert_eq!(st, 200);
+    let worklet = String::from_utf8(worklet).unwrap();
+    let imports: Vec<&str> = worklet
+        .split("from \"./")
+        .skip(1)
+        .filter_map(|s| s.split('"').next())
+        .collect();
+    assert!(
+        imports.contains(&"instrument-slot.js"),
+        "imports: {imports:?}"
+    );
+
+    let mut paths: Vec<String> = imports.iter().map(|m| format!("/{m}")).collect();
+    paths.extend(
+        [
+            "/instrument-worker.js",
+            "/instrument-host.js",
+            "/instrument-presets.js",
+            "/lib/render-ring.js",
+        ]
+        .map(String::from),
+    );
+    for path in &paths {
+        let (st, hdrs, body) = http_req(addr, "GET", path, &[], &[]);
+        assert_eq!(st, 200, "path {path}");
+        assert!(!body.is_empty(), "path {path}");
+        assert_eq!(
+            hdrs.get("content-type").map(String::as_str),
+            Some("application/javascript; charset=utf-8"),
+            "path {path}"
+        );
+    }
+}
