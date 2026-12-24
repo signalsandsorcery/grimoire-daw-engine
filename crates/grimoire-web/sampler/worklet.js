@@ -39,6 +39,13 @@ function leave(room, track) {
   }
 }
 
+// When the page changes the audio graph just then, Chrome gives a new block the number of the block before it, sometimes
+// two or three in a row, and the next number is right again. A voice that went by it played 128 frames twice and left out
+// as many: a click. So a voice counts on by itself while the number lags behind. A number that is ahead is the context's
+// own time: the voice goes on there. For one that stays behind it waits, as a clip cannot go back; so voices stay together.
+const LAGS_AT_MOST = 8;
+let newest = -1; // the last frame any voice here has rendered: a voice that starts meanwhile takes its first place from it
+
 class GrimoireSampler extends AudioWorkletProcessor {
   constructor({ processorOptions }) {
     super();
@@ -85,7 +92,8 @@ class GrimoireSampler extends AudioWorkletProcessor {
 
   prepare({ drums, zones = [], synth, notes = [] }) {
     this.alive = true;
-    this.renderedFrame = -1;
+    this.next = -1;
+    this.lagged = 0;
     this.pending = [];
     this.head = 0;
     const { api } = this;
@@ -152,7 +160,6 @@ class GrimoireSampler extends AudioWorkletProcessor {
       this.pending.length = this.head = 0;
       this.prepared = null;
       this.running = false;
-      this.renderedFrame = -1;
       if (transport) api.transport_clear();
       else if (this.synth) api.synth_reset();
       else api.reset();
@@ -189,19 +196,15 @@ class GrimoireSampler extends AudioWorkletProcessor {
     if (!this.alive) return false;
     const [left, right] = outputs[0];
     if (!right || left.length !== 128) return false;
-    // Reconnecting a Web Audio graph can pull the same quantum twice.
-    // The WASM output buffer is stable until the next render. Never advance
-    // either the clip cursor or the voices twice for the same sample frame.
-    if (this.renderedFrame !== currentFrame) {
-      // No closure here: this runs for every block, and garbage would interrupt the audio.
-      try {
-        if (this.track) this.api.track_select(this.track);
-        if (!this.renderBlock()) return false;
-      } catch (error) {
-        this.room.broken = true;
-        throw error;
-      }
-      this.renderedFrame = currentFrame;
+    const frame = this.place();
+    if (frame < 0) return true;
+    // No closure here: this runs for every block, and garbage would interrupt the audio.
+    try {
+      if (this.track) this.api.track_select(this.track);
+      if (!this.renderBlock(frame)) return false;
+    } catch (error) {
+      this.room.broken = true;
+      throw error;
     }
     const { pcm } = this;
     if (this.synth) {
@@ -216,17 +219,31 @@ class GrimoireSampler extends AudioWorkletProcessor {
     return true;
   }
 
-  renderBlock() {
-    if (this.running && !this.api.transport_process(currentFrame)) {
+  // The frame this block begins on, or -1 while the voice waits for the context.
+  place() {
+    let frame = currentFrame;
+    const expected = this.next < 0 && newest - frame <= LAGS_AT_MOST * 128 ? newest : this.next;
+    if (expected > frame) {
+      if (this.lagged === LAGS_AT_MOST) return -1;
+      this.lagged++;
+      frame = expected;
+    } else this.lagged = 0;
+    this.next = frame + 128;
+    newest = frame;
+    return frame;
+  }
+
+  renderBlock(frame) {
+    if (this.running && !this.api.transport_process(frame)) {
       this.running = false;
       this.api.transport_clear();
       this.port.postMessage({ type: 'transport-error' });
     }
-    if (this.synth) return !!this.api.synth_render(currentFrame);
+    if (this.synth) return !!this.api.synth_render(frame);
     while (this.head < this.pending.length) {
       const e = this.pending[this.head];
-      if (e.frame >= currentFrame + 128) break;
-      const offset = Math.max(0, e.frame - currentFrame);
+      if (e.frame >= frame + 128) break;
+      const offset = Math.max(0, e.frame - frame);
       if (e.off) this.api.note_off(e.id, offset);
       else this.api.note_on(e.id, e.key, e.velocity, offset);
       this.head++;

@@ -34,16 +34,19 @@ function host(synth = preset) {
   return {
     events,
     command(data) { player.port.onmessage({data}); },
-    replay() {
-      scope.currentFrame -= 128;
-      channel.fill(NaN);
-      right.fill(NaN);
-      return this.render(1);
+    /** Renders one block for each number that the browser gives. */
+    at(frames) {
+      return frames.flatMap(frame => {
+        scope.currentFrame = frame;
+        return this.render(1);
+      });
     },
     send(type, notes) { player.port.onmessage({data: {type, notes}}); },
     render(blocks) {
       const pcm = [];
       for (let i = 0; i < blocks; i++) {
+        channel.fill(0); // as the browser does
+        right.fill(0);
         if (!player.process([], [[channel, right]])) return null;
         scope.currentFrame += 128;
         assert.deepEqual(channel, right);
@@ -55,22 +58,36 @@ function host(synth = preset) {
   };
 }
 
-test('a second pull at the same audio frame reuses PCM without advancing the clip or synth', () => {
-  const reference = host();
-  const actual = host();
-  for (const player of [reference, actual]) {
-    player.command({type:'plan', revision:1, bpm:120, barBeats:4, loopBeats:4,
-      notes:[{pitch:69, velocity:0.8, startBeat:0, durationBeats:1}]});
-    player.command({type:'launch', revision:1, frame:0, beat:0});
-  }
-  const first = reference.render(1);
-  assert.ok(first.some(x => x !== 0));
-  assert.deepEqual(actual.render(1), first);
-  assert.deepEqual(actual.replay(), first);
-  assert.deepEqual(actual.render(3), reference.render(3));
-  assert.deepEqual(actual.events, ['ready','prepared']);
-  actual.send('reset');
-  assert.ok(actual.replay().every(x => x === 0));
+/** A player with one note, from `startBeat` of a bar at 120 BPM. */
+const playing = (startBeat) => {
+  const player = host();
+  player.command({type:'plan', revision:1, bpm:120, barBeats:4, loopBeats:4,
+    notes:[{pitch:69, velocity:0.8, startBeat, durationBeats:3}]});
+  player.command({type:'launch', revision:1, frame:0, beat:0});
+  return player;
+};
+const blocks = numbers => numbers.map(n => n * 128);
+
+test('a frame number that the browser repeats for new blocks neither repeats nor skips the sound', () => {
+  const whole = playing(0).render(12);
+  assert.ok(whole.some(x => x !== 0));
+  assert.deepEqual(playing(0).at(blocks([0, 1, 2, 2, 4, 5, 6, 6, 6, 9, 10, 11])), whole);
+});
+
+test('a frame number that stays different is the time of the context, and the voice comes back to it', () => {
+  // Beat 1 is frame 24000: 64 frames into block 187.
+  const onset = numbers => {
+    const heard = playing(1).at(blocks(numbers)).findIndex(x => x !== 0);
+    assert.ok(heard >= 0);
+    return numbers[heard >> 7] * 128 + (heard & 127);
+  };
+  const steady = onset(Array.from({length: 200}, (_, i) => i));
+  assert.ok(steady >= 24000 && steady < 24003, String(steady));
+  // The context was held up, and is further on than the blocks that were played.
+  assert.equal(onset(Array.from({length: 150}, (_, i) => (i < 10 ? i : i + 60))), steady);
+  // It stays one block behind.
+  assert.equal(onset(Array.from({length: 200}, (_, i) => (i < 10 ? i : i - 1))), steady);
+  assert.equal(onset(Array.from({length: 200}, (_, i) => (i < 10 ? i : i - 3))), steady);
 });
 
 const note = {id: 1, key: 69, velocity: 0.8, frame: 47, end: 4847};
