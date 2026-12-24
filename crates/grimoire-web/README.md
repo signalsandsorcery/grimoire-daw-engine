@@ -39,17 +39,19 @@ such a track, and `grimoire-saas-server` takes its freeze as an uploaded blob (`
    cargo build -p grimoire-web --bin grimoire-web-serve
    ```
 
-2. Build Surge XT for the web (in a `surge-wasm-headless` checkout, with Emscripten): `./scripts/build-wasm.sh`. The
-   files are in `build-wasm/src/surge-wasm/`.
-
-3. Stage the presets: the manifest and the factory patches it lists, side by side (factory patches only; third-party
-   patches have their own licences):
+2. Get Surge XT for the web and its factory presets. The simplest way is a release of `surge-wasm-headless`
+   (GPL-3.0-or-later). The script checks the archive and every file, then prints the two variables to export:
 
    ```sh
-   mkdir -p ~/surge-web-presets
-   python3 scripts/build_preset_manifest.py --compact --output ~/surge-web-presets/preset-manifest.json
-   ln -s "$PWD/resources/data/patches_factory" ~/surge-web-presets/patches_factory
+   crates/grimoire-web/scripts/fetch-surge-web.sh 0.1.0
    ```
+
+   Or build from source in a `surge-wasm-headless` checkout with Emscripten: run `./scripts/build-wasm.sh`, then
+   `./scripts/package-web-release.sh <version>`, and unpack `dist-web/surge-web-<version>.tar.gz`. Either way you
+   get `plugins/` (the instrument) and `patches/` (the manifest and only the factory presets it lists; third-party
+   patches have their own licences).
+
+3. Point the server at them: `GRIMOIRE_WEB_INSTRUMENTS=<bundle>/plugins` and `GRIMOIRE_WEB_PRESETS=<bundle>/patches`.
 
 4. Build the Glyphwork UI kit, checked out beside this repository (the server serves its `dist/index.js` as
    `/glyphwork.js`; without it the page does not start):
@@ -63,8 +65,8 @@ such a track, and `grimoire-saas-server` takes its freeze as an uploaded blob (`
    `crates/aethergate-web/js/render-ring.js`). Set `GRIMOIRE_WEB_LOG=1` to print each request and its status:
 
    ```sh
-   GRIMOIRE_WEB_INSTRUMENTS=~/surge-wasm-headless/build-wasm/src/surge-wasm \
-   GRIMOIRE_WEB_PRESETS=~/surge-web-presets \
+   GRIMOIRE_WEB_INSTRUMENTS=~/.cache/grimoire/surge-web/surge-web-0.1.0/plugins \
+   GRIMOIRE_WEB_PRESETS=~/.cache/grimoire/surge-web/surge-web-0.1.0/patches \
      target/debug/grimoire-web-serve 127.0.0.1:8787
    ```
 
