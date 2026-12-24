@@ -23,6 +23,8 @@ The public workspace is an early implementation. The checked-in source is the cu
 | [Local HTTP server](crates/grimoire-saas-server/src/main.rs) | The developer server entry point. |
 | [Gain example](crates/familiar-gain-wasm/) | An example WebAssembly processor. |
 
+The engine core is on [crates.io](https://crates.io/crates/grimoire-core): `cargo add grimoire-core`. The other crates are used from this repository.
+
 The repository pins its Rust toolchain in [rust-toolchain.toml](rust-toolchain.toml). See the [workspace manifest](Cargo.toml) and [lockfile](Cargo.lock) before building or pinning a dependency.
 
 ## Explore the ecosystem
