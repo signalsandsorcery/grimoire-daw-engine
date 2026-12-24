@@ -34,6 +34,13 @@ such a track, and `grimoire-saas-server` takes its freeze as an uploaded blob (`
 path-checked and with the COOP/COEP headers. A cross-origin-isolated page cannot load GitHub release assets
 directly, so a deployment copies the release's `plugins/` and `patches/` beside the server.
 
+Its page (`crates/grimoire-saas-server/web/`) has a **Surge XT** card too: the server records the track
+(`generate_track`) and each preset (`choose_preset`); **❄ Freeze & Upload Stem** renders the phrase offline, encodes
+it as WAV, uploads it to the blob store (`PUT /api/v1/blobs/<sha256>`) and freezes the track with it
+(`freeze_track` with `blobSha256`), so the stem is saved with the project and its revisions. The server also serves
+the instrument modules (`/instrument-*.js`) and Aethergate's ring (`/lib/render-ring.js`, from the sibling checkout
+or `AETHERGATE_RING_JS`).
+
 ### Run it locally
 
 1. Build the engine and the server:

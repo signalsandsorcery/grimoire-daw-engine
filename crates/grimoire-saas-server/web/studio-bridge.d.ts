@@ -30,7 +30,16 @@ export interface StudioSaasBridge {
     exportAudio(projectId: string, format: "wav" | "qoa"): Promise<unknown>;
   };
   tools: {
-    execute(method: string, params?: Record<string, unknown>): Promise<unknown>;
+    /** `mirror: false` skips repeating the call in the in-browser engine. */
+    execute(
+      method: string,
+      params?: Record<string, unknown>,
+      options?: { mirror?: boolean },
+    ): Promise<unknown>;
+  };
+  plugins: {
+    /** The server's plugin catalog; web instruments carry `url`, `registerUrl` and `presetManifestUrl`. */
+    list(): Promise<Array<Record<string, unknown>>>;
   };
   blobs: {
     head(sha256: string): Promise<boolean>;

@@ -36,6 +36,9 @@ pub struct AssetPaths {
     /// Optional preset tree (e.g. `preset-manifest.json`, `patches_factory/...`), served at
     /// `/patches/<path>`. Set with `GRIMOIRE_WEB_PRESETS`.
     pub presets_dir: Option<PathBuf>,
+    /// Aethergate's `render-ring.js` (served at `/lib/render-ring.js`), used by Worker-rendered web
+    /// instruments. Defaults to the sibling `aethergate-audio-platform` checkout; set with `AETHERGATE_RING_JS`.
+    pub ring_js: PathBuf,
 }
 
 impl AssetPaths {
@@ -68,6 +71,12 @@ impl AssetPaths {
             plugin_wasm: release_dir.join("familiar_gain_wasm.wasm"),
             instruments_dir: std::env::var_os("GRIMOIRE_WEB_INSTRUMENTS").map(PathBuf::from),
             presets_dir: std::env::var_os("GRIMOIRE_WEB_PRESETS").map(PathBuf::from),
+            ring_js: std::env::var_os("AETHERGATE_RING_JS")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    sas_lab
+                        .join("aethergate-audio-platform/crates/aethergate-web/js/render-ring.js")
+                }),
         }
     }
 }
@@ -606,6 +615,15 @@ fn dispatch_static(assets: &AssetPaths, path: &str) -> HttpResponse {
             &assets.core_web_dir.join("opfs-worker.js"),
             "application/javascript; charset=utf-8",
         ),
+        // `worklet.js` imports `instrument-slot.js`; the others run Worker-rendered web instruments.
+        "/instrument-slot.js"
+        | "/instrument-worker.js"
+        | "/instrument-host.js"
+        | "/instrument-presets.js" => (
+            &assets.core_web_dir.join(&path[1..]),
+            "application/javascript; charset=utf-8",
+        ),
+        "/lib/render-ring.js" => (&assets.ring_js, "application/javascript; charset=utf-8"),
         "/glyphwork.js" => (
             &assets.glyphwork_js,
             "application/javascript; charset=utf-8",

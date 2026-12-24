@@ -63,6 +63,7 @@ export function createWebSaasBridge(hooks = {}) {
     });
     workletNode.port.onmessage = (ev) => {
       const msg = ev.data || {};
+      if (hooks.onWorkletMessage) hooks.onWorkletMessage(msg);
       if (msg.type === "meter" && hooks.onMeter) hooks.onMeter(msg.peak || 0);
       else if (msg.type === "ready" && hooks.onLog) {
         hooks.onLog(`Studio AudioWorklet ready @ ${audioCtx.sampleRate} Hz (COI=${self.crossOriginIsolated})`);
@@ -108,6 +109,12 @@ export function createWebSaasBridge(hooks = {}) {
       },
       async getUsage() {
         return { mode: "local-saas", quotaBytes: 512 * 1024 * 1024 };
+      },
+    },
+    plugins: {
+      /** The server's plugin catalog (web instruments carry their module, register and preset URLs). */
+      async list() {
+        return apiFetch("/api/v1/plugins");
       },
     },
     store: {
@@ -175,7 +182,8 @@ export function createWebSaasBridge(hooks = {}) {
       },
     },
     tools: {
-      async execute(method, params = {}) {
+      /** Runs a Studio tool on the server; `mirror: false` skips repeating it in the in-browser engine. */
+      async execute(method, params = {}, { mirror = true } = {}) {
         if (!activeProjectId) throw new Error("No active project open");
         const res = await apiFetch(
           `/api/v1/projects/${encodeURIComponent(activeProjectId)}/tools/execute`,
@@ -185,7 +193,7 @@ export function createWebSaasBridge(hooks = {}) {
             body: JSON.stringify({ method, params }),
           }
         );
-        if (workletNode) {
+        if (workletNode && mirror) {
           if (method === "generate_track" || method === "studio.track.generate") {
             await postWorkletRpc("studio.track.generate", params);
           } else if (method === "freeze_track" || method === "studio.track.freeze") {
@@ -235,6 +243,10 @@ export function createWebSaasBridge(hooks = {}) {
     },
     audio: {
       ensureWorklet,
+      /** The page's AudioContext (after `ensureWorklet`). */
+      context() {
+        return audioCtx;
+      },
       async play(toneHz = 220) {
         const node = await ensureWorklet();
         node.port.postMessage({ type: "play", toneHz });

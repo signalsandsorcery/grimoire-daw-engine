@@ -6,6 +6,10 @@ import {
   triggerPadStatus,
 } from "/glyphwork.js";
 import { createWebSaasBridge } from "/studio-bridge.js";
+import { WorkerInstrumentHost } from "/instrument-host.js";
+import { IdbPresetCache, PresetLibrary } from "/instrument-presets.js";
+
+const SURGE_PLUGIN_ID = "surge-xt-wasm";
 
 const personaSelect = document.getElementById("personaSelect");
 const authBadge = document.getElementById("authBadge");
@@ -57,6 +61,10 @@ const bridge = createWebSaasBridge({
   onMeter: (pk) => {
     peakMeter.value = meterFillRatio(pk);
     dbReadout.textContent = `${linearToDbfs(pk).toFixed(1)} dBFS`;
+  },
+  onWorkletMessage: (msg) => {
+    if (msg.type === "instrumentRingRetired" && surge.host) surge.host.handleMessage(msg);
+    else if (msg.type === "instrumentFault") setSurgeStatus("instrument fault: " + msg.message);
   },
 });
 
@@ -133,6 +141,7 @@ function renderState(detail) {
     meta.innerHTML = `<strong>${tr.name}</strong>
       <span class="pill">#${tr.id} · ${Math.round(tr.tone_hz)} Hz</span>
       <span class="pill">${tr.plugin_id}</span>
+      ${tr.preset_id ? `<span class="pill">${escapeHtml(tr.preset_id)}</span>` : ""}
       ${tr.frozen ? `<span class="pill frozen">Frozen</span>` : ""}
       ${tr.muted ? `<span class="pill">Muted</span>` : ""}`;
     row.appendChild(meta);
@@ -150,13 +159,16 @@ function renderState(detail) {
     });
     actions.appendChild(muteBtn);
 
+    const isSurge = tr.plugin_id === SURGE_PLUGIN_ID;
     const frzBtn = document.createElement("button");
     frzBtn.className = "secondary";
-    frzBtn.textContent = tr.frozen ? "Unfreeze" : "Freeze";
+    frzBtn.textContent = tr.frozen ? "Unfreeze" : isSurge ? "Open in Surge" : "Freeze";
     frzBtn.dataset.freezeTrackId = String(tr.id);
     frzBtn.addEventListener("click", async () => {
+      // A web instrument renders in the browser: open it in the Surge card, whose Freeze uploads the stem.
+      if (isSurge && !tr.frozen) return surgeAction(() => openSurgeTrack(tr))();
       const method = tr.frozen ? "unfreeze_track" : "freeze_track";
-      const res = await bridge.tools.execute(method, { trackId: tr.id });
+      const res = await bridge.tools.execute(method, { trackId: tr.id }, { mirror: !isSurge });
       renderState(res.detail);
       await refreshRevisions();
       appendLog(`${tr.frozen ? "Unfroze" : "Froze"} track ${tr.id}`);
@@ -382,5 +394,199 @@ audioUploadInput.addEventListener("change", async () => {
   drawWaveform(peaks);
   appendLog(`Uploaded ${file.name} (${sha.slice(0, 12)}...)`);
 });
+
+// ---- Surge XT: a web instrument track ------------------------------------------------------------------------
+//
+// The server records the track, its plugin and preset; the page renders the instrument, each preset on its own
+// Worker (instrument-host.js) so a change never stalls audio. A freeze renders offline on another Worker, is
+// encoded as WAV and uploaded to the blob store, and the track is frozen with that blob (`blobSha256`), so the
+// stem lives with the project. The instrument (GPL-3.0-or-later, signalsandsorcery/surge-wasm-headless) is
+// fetched at runtime from the URLs in the server's plugin catalog; this page never bundles it.
+
+const surgeTrackBtn = document.getElementById("surgeTrackBtn");
+const surgeRole = document.getElementById("surgeRole");
+const surgePreset = document.getElementById("surgePreset");
+const surgeShuffleBtn = document.getElementById("surgeShuffleBtn");
+const surgeHoldBtn = document.getElementById("surgeHoldBtn");
+const surgeFreezeBtn = document.getElementById("surgeFreezeBtn");
+const surgeUnfreezeBtn = document.getElementById("surgeUnfreezeBtn");
+const surgeStatus = document.getElementById("surgeStatus");
+
+const surge = { trackId: 0, host: null, lib: null, presetId: null, generation: 0, presetBytes: null, assets: [] };
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+function setSurgeStatus(text) {
+  surgeStatus.textContent = text;
+  appendLog("Surge: " + text);
+}
+
+const surgeAction = (fn) => async () => {
+  try {
+    await fn();
+  } catch (err) {
+    setSurgeStatus("error: " + (err.message || err));
+  }
+};
+
+function fillPresetSelect() {
+  const role = surgeRole.value || undefined;
+  surgePreset.replaceChildren(
+    ...surge.lib.list({ role }).map((p) => new Option(`${p.name} (${p.category})`, p.id, false, p.id === surge.presetId)),
+  );
+}
+
+/** Loads the instrument (once): the catalog entry, the ring module, the compiled wasm and the preset library. */
+async function ensureSurgeHost() {
+  const node = await bridge.audio.ensureWorklet();
+  const ctx = bridge.audio.context();
+  if (!self.crossOriginIsolated) throw new Error("Surge tracks need a cross-origin-isolated page (COOP/COEP)");
+  if (surge.host) return;
+  const info = (await bridge.plugins.list()).find((p) => p.id === SURGE_PLUGIN_ID);
+  if (!info) throw new Error(`the server's catalog has no ${SURGE_PLUGIN_ID}`);
+  const ringUrl = new URL("/lib/render-ring.js", location.href).href;
+  await ctx.audioWorklet.addModule(ringUrl);
+  const [ring, wasmModule] = await Promise.all([import(ringUrl), WebAssembly.compileStreaming(fetch(info.url))]);
+  surge.lib = new PresetLibrary({ manifestUrl: info.presetManifestUrl, cache: new IdbPresetCache() });
+  await surge.lib.load();
+  surgeRole.replaceChildren(new Option("any role", ""), ...surge.lib.roles().map(([r, n]) => new Option(`${r} (${n})`, r)));
+  surge.host = new WorkerInstrumentHost({
+    ring,
+    ringUrl,
+    port: node.port,
+    workerUrl: new URL("/instrument-worker.js", location.href).href,
+    slotUrl: new URL("/instrument-slot.js", location.href).href,
+    registerUrl: new URL(info.registerUrl, location.href).href,
+    id: info.instrumentId,
+    wasmModule,
+    sampleRate: ctx.sampleRate,
+    onFault: (m) => setSurgeStatus("instrument fault: " + m),
+  });
+}
+
+/** createTrack({ loadSynth: true }): a new server track playing Surge XT, with a first preset loaded. */
+async function createSurgeTrack() {
+  await ensureSurgeHost();
+  const res = await bridge.tools.execute("generate_track", { name: "Surge XT", pluginId: SURGE_PLUGIN_ID });
+  renderState(res.detail);
+  await refreshRevisions();
+  const first = surge.lib.shuffle({ role: surgeRole.value || "pad" }) || surge.lib.list()[0];
+  await openSurgeTrack({ id: res.result.trackId, preset_id: first.id });
+}
+
+/** Plays an existing Surge track in the card, with its saved preset (or a shuffled pad). */
+async function openSurgeTrack(tr) {
+  await ensureSurgeHost();
+  surge.trackId = tr.id;
+  surge.presetId = null;
+  fillPresetSelect();
+  const presetId = tr.preset_id && surge.lib.list().some((p) => p.id === tr.preset_id)
+    ? tr.preset_id
+    : (surge.lib.shuffle({ role: "pad" }) || surge.lib.list()[0]).id;
+  setSurgeStatus(`track ${tr.id} open`);
+  await choosePreset(presetId);
+}
+
+/** Records the choice on the server, fetches the preset (cache first) and crossfades to it on a new Worker. */
+async function choosePreset(presetId) {
+  if (!surge.host || !surge.trackId) return;
+  const generation = ++surge.generation;
+  const t0 = performance.now();
+  const [res, fetched] = await Promise.all([
+    bridge.tools.execute("choose_preset", { trackId: surge.trackId, presetId }),
+    surge.lib.fetchPreset(presetId),
+  ]);
+  if (generation !== surge.generation) return; // a later choice won
+  const ready = await surge.host.loadPreset(fetched.preset, { assets: fetched.assets });
+  if (ready.superseded || generation !== surge.generation) return;
+  surge.presetId = presetId;
+  surge.presetBytes = fetched.preset;
+  surge.assets = fetched.assets;
+  surgePreset.value = presetId;
+  renderState(res.detail);
+  const ms = (performance.now() - t0).toFixed(0);
+  setSurgeStatus(`${fetched.entry.name} (${fetched.entry.category}) on track ${surge.trackId}: loaded in ${ms} ms`);
+}
+
+/** 16-bit PCM stereo WAV. */
+function encodeWav16(left, right, sampleRate) {
+  const frames = left.length;
+  const buf = new ArrayBuffer(44 + frames * 4);
+  const v = new DataView(buf);
+  const str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF");
+  v.setUint32(4, 36 + frames * 4, true);
+  str(8, "WAVE");
+  str(12, "fmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 2, true);
+  v.setUint32(24, sampleRate, true);
+  v.setUint32(28, sampleRate * 4, true);
+  v.setUint16(32, 4, true);
+  v.setUint16(34, 16, true);
+  str(36, "data");
+  v.setUint32(40, frames * 4, true);
+  const q = (x) => Math.round(Math.max(-1, Math.min(1, x)) * 32767);
+  for (let i = 0, o = 44; i < frames; i++, o += 4) {
+    v.setInt16(o, q(left[i]), true);
+    v.setInt16(o + 2, q(right[i]), true);
+  }
+  return buf;
+}
+
+async function sha256Hex(buf) {
+  const digest = await crypto.subtle.digest("SHA-256", buf);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** ❄ Freeze: renders a 2-bar phrase offline, uploads it as the track's stem and freezes the track with it. */
+async function freezeSurgeTrack() {
+  if (!surge.host || !surge.presetBytes) throw new Error("open a Surge track first");
+  const rate = bridge.audio.context().sampleRate;
+  const beat = rate / 2; // 120 BPM
+  const events = [];
+  [60, 64, 67, 72, 67, 64, 60, 55].forEach((key, i) => {
+    events.push([Math.round(i * beat), 0x90, key, 100], [Math.round((i + 0.9) * beat), 0x80, key, 0]);
+  });
+  setSurgeStatus("freezing…");
+  const { left, right, renderMs } = await surge.host.freeze(surge.presetBytes, 4, events, { assets: surge.assets });
+  const wav = encodeWav16(left, right, rate);
+  const sha = await sha256Hex(wav);
+  await bridge.blobs.upload(sha, "wav", "stem", wav);
+  const res = await bridge.tools.execute("freeze_track", { trackId: surge.trackId, blobSha256: sha }, { mirror: false });
+  surge.host.stop();
+  renderState(res.detail);
+  await refreshRevisions();
+  drawWaveform(await bridge.blobs.peaks(sha));
+  window.__lastSurgeFreeze = { trackId: surge.trackId, sha256: sha, bytes: wav.byteLength, renderMs };
+  setSurgeStatus(`❄ frozen: ${left.length} frames in ${renderMs.toFixed(0)} ms, stem ${sha.slice(0, 12)}… uploaded`);
+}
+
+async function unfreezeSurgeTrack() {
+  if (!surge.trackId) return;
+  const res = await bridge.tools.execute("unfreeze_track", { trackId: surge.trackId }, { mirror: false });
+  renderState(res.detail);
+  await refreshRevisions();
+  if (surge.presetId) await choosePreset(surge.presetId);
+}
+
+surgeTrackBtn.addEventListener("click", surgeAction(createSurgeTrack));
+surgePreset.addEventListener("change", surgeAction(() => choosePreset(surgePreset.value)));
+surgeRole.addEventListener("change", () => surge.lib && fillPresetSelect());
+surgeShuffleBtn.addEventListener(
+  "click",
+  surgeAction(async () => {
+    const pick = surge.lib && surge.lib.shuffle({ role: surgeRole.value || undefined, exclude: surge.presetId });
+    if (pick) await choosePreset(pick.id);
+  }),
+);
+surgeFreezeBtn.addEventListener("click", surgeAction(freezeSurgeTrack));
+surgeUnfreezeBtn.addEventListener("click", surgeAction(unfreezeSurgeTrack));
+surgeHoldBtn.addEventListener("mousedown", () => surge.host && surge.host.noteOn(60, 100));
+surgeHoldBtn.addEventListener("mouseup", () => surge.host && surge.host.noteOff(60));
+surgeHoldBtn.addEventListener("mouseleave", () => surge.host && surge.host.noteOff(60));
 
 refreshProjects().catch((err) => appendLog(`Init error: ${err.message}`));
