@@ -29,6 +29,11 @@ plugin and preset.
 The engine never renders a web instrument's sound itself (`WebTrack::host_rendered`); `studio.track.freeze` refuses
 such a track, and `grimoire-saas-server` takes its freeze as an uploaded blob (`blobSha256`).
 
+`grimoire-saas-server` hosts the same bundle on its own origin, with the same variables: `/plugins/<file>` from
+`GRIMOIRE_WEB_INSTRUMENTS` (flat, no subdirectories) and `/patches/<path>` from `GRIMOIRE_WEB_PRESETS`, both
+path-checked and with the COOP/COEP headers. A cross-origin-isolated page cannot load GitHub release assets
+directly, so a deployment copies the release's `plugins/` and `patches/` beside the server.
+
 ### Run it locally
 
 1. Build the engine and the server:

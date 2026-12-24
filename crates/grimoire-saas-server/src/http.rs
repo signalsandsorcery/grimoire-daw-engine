@@ -29,10 +29,18 @@ pub struct AssetPaths {
     pub grimoire_wasm: PathBuf,
     /// Compiled `familiar_gain_wasm.wasm`.
     pub plugin_wasm: PathBuf,
+    /// Optional directory of web instrument builds (e.g. `surge_xt.mjs`, `surge_xt.wasm`,
+    /// `surge_xt_worklet.mjs`), served flat at `/plugins/<file>`. Instruments are loaded by the browser at
+    /// runtime and never linked into this crate. Set with `GRIMOIRE_WEB_INSTRUMENTS`.
+    pub instruments_dir: Option<PathBuf>,
+    /// Optional preset tree (e.g. `preset-manifest.json`, `patches_factory/...`), served at
+    /// `/patches/<path>`. Set with `GRIMOIRE_WEB_PRESETS`.
+    pub presets_dir: Option<PathBuf>,
 }
 
 impl AssetPaths {
-    /// Resolves default asset paths relative to `CARGO_MANIFEST_DIR`.
+    /// Resolves default asset paths relative to `CARGO_MANIFEST_DIR`; the optional instrument and preset
+    /// directories come from `GRIMOIRE_WEB_INSTRUMENTS` and `GRIMOIRE_WEB_PRESETS`.
     pub fn discover() -> Self {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let workspace_root = manifest_dir
@@ -58,6 +66,8 @@ impl AssetPaths {
                 .join("index.js"),
             grimoire_wasm: release_dir.join("grimoire_web.wasm"),
             plugin_wasm: release_dir.join("familiar_gain_wasm.wasm"),
+            instruments_dir: std::env::var_os("GRIMOIRE_WEB_INSTRUMENTS").map(PathBuf::from),
+            presets_dir: std::env::var_os("GRIMOIRE_WEB_PRESETS").map(PathBuf::from),
         }
     }
 }
@@ -509,6 +519,67 @@ fn blob_mime(ext: &str) -> &'static str {
     }
 }
 
+fn not_found() -> HttpResponse {
+    HttpResponse::bytes(
+        404,
+        "Not Found",
+        "text/plain; charset=utf-8",
+        b"Not Found".to_vec(),
+    )
+}
+
+fn content_type(path: &str) -> &'static str {
+    match path.rsplit_once('.').map(|(_, ext)| ext) {
+        Some("js" | "mjs") => "application/javascript; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("json") => "application/json",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Decodes `%XX` escapes in a URL path; `None` if one is malformed or the result is not UTF-8.
+fn percent_decode(path: &str) -> Option<String> {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `root` joined with a relative URL path, if every segment is a plain name (no `..`, `.`, empty segment,
+/// backslash or NUL), so a request cannot leave `root`.
+fn join_safe(root: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = percent_decode(rel)?;
+    let plain =
+        |seg: &str| !seg.is_empty() && seg != "." && seg != ".." && !seg.contains(['\\', '\0']);
+    rel.split('/').all(plain).then(|| root.join(rel))
+}
+
+/// Files from the optional instrument directory (flat, `/plugins/<file>`) and preset tree
+/// (`/patches/<path>`).
+fn extra_asset(assets: &AssetPaths, path: &str) -> Option<PathBuf> {
+    if let Some(name) = path.strip_prefix("/plugins/") {
+        let name = percent_decode(name)?;
+        if name.contains('/') {
+            return None;
+        }
+        return join_safe(assets.instruments_dir.as_deref()?, &name);
+    }
+    if let Some(rel) = path.strip_prefix("/patches/") {
+        return join_safe(assets.presets_dir.as_deref()?, rel);
+    }
+    None
+}
+
 fn dispatch_static(assets: &AssetPaths, path: &str) -> HttpResponse {
     let (file_path, mime): (&PathBuf, &'static str) = match path {
         "/" | "/index.html" => (
@@ -542,12 +613,13 @@ fn dispatch_static(assets: &AssetPaths, path: &str) -> HttpResponse {
         "/grimoire_web.wasm" => (&assets.grimoire_wasm, "application/wasm"),
         "/plugins/familiar_gain.wasm" => (&assets.plugin_wasm, "application/wasm"),
         _ => {
-            return HttpResponse::bytes(
-                404,
-                "Not Found",
-                "text/plain; charset=utf-8",
-                b"Not Found".to_vec(),
-            );
+            if let Some(file_path) = extra_asset(assets, path) {
+                return match fs::read(&file_path) {
+                    Ok(bytes) => HttpResponse::bytes(200, "OK", content_type(path), bytes),
+                    Err(_) => not_found(),
+                };
+            }
+            return not_found();
         }
     };
 
