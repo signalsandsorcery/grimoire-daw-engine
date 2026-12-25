@@ -25,7 +25,15 @@ The checked-in source is the current reference for the supported methods.
 | [Local HTTP server](crates/grimoire-saas-server/src/main.rs) | The developer server entry point. |
 | [Gain example](crates/familiar-gain-wasm/) | An example WebAssembly processor. |
 
-The engine core is on [crates.io](https://crates.io/crates/grimoire-core): `cargo add grimoire-core`. The other crates are used from this repository.
+The engine core is on [crates.io](https://crates.io/crates/grimoire-core): `cargo add grimoire-core`. The other crates are used from this repository. To build it, clone it into an empty folder and let a script put the repositories it needs beside it, each at its pinned commit:
+
+```sh
+mkdir grimoire && cd grimoire
+git clone https://github.com/signalsandsorcery/grimoire-daw-engine
+cd grimoire-daw-engine
+bash .github/siblings.sh checkout
+cargo test --workspace --locked
+```
 
 The repository pins its Rust toolchain in [rust-toolchain.toml](rust-toolchain.toml). See the [workspace manifest](Cargo.toml) and [lockfile](Cargo.lock) before building or pinning a dependency.
 
