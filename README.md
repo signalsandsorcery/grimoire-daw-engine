@@ -10,7 +10,7 @@
 
 Part of [Signals & Sorcery](https://signalsandsorcery.com/), a platform for creating and playing interactive music. Grimoire is the engine that assembles its open-source audio components, and a separate UI can drive it over JSON-RPC.
 
-[Engine guide](https://signalsandsorcery.com/components/grimoire-daw-engine/) · [Component catalog](https://signalsandsorcery.com/components/) · [Build an audio app](https://signalsandsorcery.com/build-audio-apps/) · [Studio](https://github.com/signalsandsorcery/studio)
+[Engine guide](https://signalsandsorcery.com/components/grimoire-daw-engine/) · [Component catalog](https://signalsandsorcery.com/components/) · [Build an audio app](https://signalsandsorcery.com/build-audio-apps/) · [Lab](https://github.com/signalsandsorcery/studio)
 
 ## Start with the source
 
@@ -46,7 +46,7 @@ The repository pins its Rust toolchain in [rust-toolchain.toml](rust-toolchain.t
 | Media, sessions and timelines | [Scriptorium](https://github.com/signalsandsorcery/scriptorium-audio-media), [Tapestry](https://github.com/signalsandsorcery/tapestry-session-model), [Procession](https://github.com/signalsandsorcery/procession-timeline-engine) |
 | Extensions and controls | [Familiar](https://github.com/signalsandsorcery/familiar-plugin-sdk), [Glyphwork](https://github.com/signalsandsorcery/glyphwork-audio-ui) |
 
-For the desktop DAW, see [Studio source](https://github.com/signalsandsorcery/studio) and [Studio installers](https://signalsandsorcery.com/downloads/). For interactive playback, see [Minstrel](https://github.com/signalsandsorcery/minstrel-audio-player) and the [interactive music contract](https://github.com/signalsandsorcery/runepact-contract).
+For the desktop DAW, see [Lab source](https://github.com/signalsandsorcery/studio) and [Desktop Lab installers](https://signalsandsorcery.com/downloads/). For interactive playback, see [Minstrel](https://github.com/signalsandsorcery/minstrel-audio-player) and the [interactive music contract](https://github.com/signalsandsorcery/runepact-contract).
 
 ## License
 
