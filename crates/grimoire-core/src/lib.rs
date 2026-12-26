@@ -1469,8 +1469,7 @@ mod tests {
     fn terminal_txs_are_bounded_and_do_not_leak() {
         let mut core = GrimoireCore::new(NullPluginHost, 48_000);
         let wb = WorkBudget {
-            max_tx_bytes: 4096,
-            max_inflight_txs: 4,
+            max_units: 4,
             has_background_executor: true,
         };
         core.submit(
