@@ -8,6 +8,8 @@
 
 **Status: [Developer preview](https://signalsandsorcery.com/components/#what-the-status-means).** It runs, and its protocol is still growing: the place to explore it and to build with us.
 
+> **Current scope (2026-12-26):** `grimoire-core` is an early sans-I/O architecture prototype whose current `render_block` outputs a 440 Hz placeholder sine tone, and `grimoire-rpc` implements an initial 5-method surface (`transport.play` etc.). Desktop Lab ships its own native engine while Grimoire's full audio graph, streaming, and storage integrations are built out.
+
 Part of [Signals & Sorcery](https://signalsandsorcery.com/), a platform for creating and playing interactive music. Grimoire is the engine that assembles its open-source audio components, and a separate UI can drive it over JSON-RPC.
 
 [Engine guide](https://signalsandsorcery.com/components/grimoire-daw-engine/) · [Component catalog](https://signalsandsorcery.com/components/) · [Build an audio app](https://signalsandsorcery.com/build-audio-apps/) · [Lab](https://github.com/signalsandsorcery/studio)

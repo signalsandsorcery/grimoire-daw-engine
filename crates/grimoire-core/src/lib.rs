@@ -321,6 +321,9 @@ struct QueuedJob {
     remaining_units: u32,
 }
 
+/// Maximum number of terminal (committed/conflicted/cancelled) transactions retained for `tx_status` lookups.
+const MAX_TERMINAL_TXS: usize = 1024;
+
 /// Host-driven, sans-thread DAW engine core.
 pub struct GrimoireCore<H: PluginHost> {
     plugins: H,
@@ -647,8 +650,29 @@ impl<H: PluginHost> GrimoireCore<H> {
                 status: next_status,
             },
         );
+        self.prune_terminal_txs();
         self.push_event(CoreEvent::TxUpdated(next_status));
         Ok(next_status)
+    }
+
+    fn prune_terminal_txs(&mut self) {
+        let terminal_count = self
+            .pending_txs
+            .values()
+            .filter(|e| !matches!(e.status, TxStatus::Accepted { .. }))
+            .count();
+        if terminal_count <= MAX_TERMINAL_TXS {
+            return;
+        }
+        let mut drop_count = terminal_count - MAX_TERMINAL_TXS;
+        self.pending_txs.retain(|_, e| {
+            if drop_count > 0 && !matches!(e.status, TxStatus::Accepted { .. }) {
+                drop_count -= 1;
+                false
+            } else {
+                true
+            }
+        });
     }
 
     /// Renders `frames` of deterministic mono PCM into `out` (applying scheduled activations at exact frames).
@@ -1439,5 +1463,33 @@ mod tests {
             5,
             "older rev 4 ack must not roll back newer rev 5"
         );
+    }
+
+    #[test]
+    fn terminal_txs_are_bounded_and_do_not_leak() {
+        let mut core = GrimoireCore::new(NullPluginHost, 48_000);
+        let wb = WorkBudget {
+            max_units: 4,
+            has_background_executor: true,
+        };
+        core.submit(
+            CoreCommand::OpenProject {
+                project: ProjectId(1),
+                initial_revision: 0,
+            },
+            wb,
+        )
+        .unwrap();
+        let total = MAX_TERMINAL_TXS as u64 + 200;
+        for rev in 0..total {
+            let TxStatus::Accepted { tx_id, .. } = core.begin_commit(rev).unwrap() else {
+                panic!("expected Accepted");
+            };
+            core.ack_commit(tx_id, CommitAck::Committed { revision: rev + 1 })
+                .unwrap();
+        }
+        assert!(core.pending_txs.len() <= MAX_TERMINAL_TXS);
+        assert!(core.tx_status(1).is_none());
+        assert!(core.tx_status(total).is_some());
     }
 }
