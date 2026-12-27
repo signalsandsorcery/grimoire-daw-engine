@@ -12,7 +12,12 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 
-import { WorkerInstrumentHost } from "./instrument-host.js";
+import {
+  DEFAULT_WEB_INSTRUMENT_ID,
+  WorkerInstrumentHost,
+  parseSourceInfo,
+  webInstrumentsFromCatalog,
+} from "./instrument-host.js";
 import { NodeWebWorker } from "./test-support/node-web-worker.mjs";
 
 const here = (f) => new URL(f, import.meta.url);
@@ -66,6 +71,7 @@ test("a preset change happens on a Worker: the sound being heard never runs dry"
 
   assert.equal(first.blockSize, 32);
   assert.match(first.sourceInfo, /GPL-3\.0-or-later/);
+  assert.equal(host.sourceInfo, second.sourceInfo);
   assert.equal(report.underruns[first.id], 0, `Church ran dry (audio thread late by ${report.maxLateMs} ms)`);
   assert.equal(report.underruns[second.id], 0, "Bell Pad ran dry");
   const heard = (from, to) => Math.max(...report.rms.slice(from, to));
@@ -140,4 +146,122 @@ test("stop fades the instrument out, forgets held notes and discards a load in f
   assert.deepEqual(workers[0].sent.at(-1), { type: "stop" });
   assert.equal(host.held.size, 0);
   assert.equal(posted.length, 1, "a superseded load never reaches the worklet");
+});
+
+test("WorkerInstrumentHost exposes sourceInfo and fires onSourceInfo only for non-superseded ready Workers", async () => {
+  const workers = [];
+  const seen = [];
+  const fakeRing = {
+    ASAP: -1,
+    createAudioRingBuffer: () => new SharedArrayBuffer(64),
+    createEventRingBuffer: () => new SharedArrayBuffer(64),
+    EventRing: class {
+      push() {
+        return true;
+      }
+    },
+  };
+  const host = new WorkerInstrumentHost({
+    ring: fakeRing,
+    port: { postMessage() {} },
+    workerUrl: "w.js",
+    onSourceInfo: (info) => seen.push(info),
+    createWorker: () => {
+      const w = { sent: [], postMessage: (m) => w.sent.push(m), terminate() {} };
+      workers.push(w);
+      return w;
+    },
+  });
+
+  assert.equal(host.sourceInfo, null);
+
+  const firstLoad = host.loadPreset(new ArrayBuffer(4));
+  const secondLoad = host.loadPreset(new ArrayBuffer(4));
+
+  const staleInfo = "stale-wasm GPL-3.0-or-later https://github.com/signalsandsorcery/surge-wasm-headless 1111111";
+  const activeInfo =
+    "surge-wasm-headless (modified Surge XT) GPL-3.0-or-later https://github.com/signalsandsorcery/surge-wasm-headless 0123456789abcdef0123456789abcdef01234567";
+
+  workers[0].onmessage({ data: { type: "ready", sourceInfo: staleInfo, blockSize: 32 } });
+  const r1 = await firstLoad;
+  assert.equal(r1.superseded, true);
+  assert.equal(host.sourceInfo, null, "superseded Worker does not overwrite host.sourceInfo");
+  assert.deepEqual(seen, []);
+
+  workers[1].onmessage({ data: { type: "ready", sourceInfo: activeInfo, blockSize: 32 } });
+  const r2 = await secondLoad;
+  assert.equal(r2.superseded, undefined);
+  assert.equal(host.sourceInfo, activeInfo);
+  assert.deepEqual(seen, [activeInfo]);
+});
+
+test("parseSourceInfo extracts license, Corresponding Source commit URL, fallbacks, and legal disclaimers", () => {
+  const info = parseSourceInfo(
+    "surge-wasm-headless (modified Surge XT) GPL-3.0-or-later https://github.com/signalsandsorcery/surge-wasm-headless 0123456789abcdef0123456789abcdef01234567",
+  );
+  assert.equal(info.license, "GPL-3.0-or-later");
+  assert.equal(info.repoUrl, "https://github.com/signalsandsorcery/surge-wasm-headless");
+  assert.equal(info.commit, "0123456789abcdef0123456789abcdef01234567");
+  assert.equal(
+    info.sourceUrl,
+    "https://github.com/signalsandsorcery/surge-wasm-headless/tree/0123456789abcdef0123456789abcdef01234567",
+  );
+  assert.match(info.noWarranty, /WITHOUT WARRANTY|without warranty/i);
+  assert.equal(
+    info.nonAffiliation,
+    "Unofficial headless WebAssembly build — not affiliated with upstream trademark owners",
+  );
+
+  const fallback = parseSourceInfo(null, {
+    license: "Apache-2.0",
+    sourceUrl: "https://github.com/signalsandsorcery/msfa-wasm-headless",
+  });
+  assert.equal(fallback.raw, null);
+  assert.equal(fallback.license, "Apache-2.0");
+  assert.equal(fallback.sourceUrl, "https://github.com/signalsandsorcery/msfa-wasm-headless");
+
+  const unsafe = parseSourceInfo("bad MIT javascript:alert(1) unknown", {
+    sourceUrl: "javascript:alert(2)",
+  });
+  assert.equal(unsafe.sourceUrl, null);
+  assert.equal(unsafe.license, "MIT");
+});
+
+test("webInstrumentsFromCatalog selects webInstrument entries and defaults to surge-xt-wasm when available", () => {
+  const catalog = [
+    { id: "familiar:gain", kind: "familiarWasm", loadable: true },
+    {
+      id: "obxf-wasm",
+      kind: "web-instrument",
+      instrumentId: "obxf",
+      moduleUrl: "/plugins/obxf_headless.wasm",
+      registerUrl: "/plugins/obxf_headless.worklet.mjs",
+      presetManifestUrl: "/patches/obxf-manifest.json",
+      license: "GPL-3.0-or-later",
+      loadable: true,
+    },
+    {
+      id: "surge-xt-wasm",
+      kind: "webInstrument",
+      instrumentId: "surge-xt",
+      url: "/plugins/surge_headless.wasm",
+      registerUrl: "/plugins/surge_headless.worklet.mjs",
+      presetManifestUrl: "/patches/preset-manifest.json",
+      license: "GPL-3.0-or-later",
+      loadable: true,
+    },
+    { id: "disabled-wasm", kind: "webInstrument", loadable: false },
+  ];
+  const parsed = webInstrumentsFromCatalog(catalog);
+  assert.equal(parsed.defaultId, DEFAULT_WEB_INSTRUMENT_ID);
+  assert.deepEqual(
+    parsed.instruments.map((p) => [p.id, p.label, p.moduleUrl]),
+    [
+      ["obxf-wasm", "OB-Xf", "/plugins/obxf_headless.wasm"],
+      ["surge-xt-wasm", "Surge XT", "/plugins/surge_headless.wasm"],
+    ],
+  );
+
+  const withoutSurge = webInstrumentsFromCatalog([catalog[1]]);
+  assert.equal(withoutSurge.defaultId, "obxf-wasm");
 });

@@ -83,18 +83,46 @@
       <div id="trackList" class="track-list"></div>
     </section>
 
-    <section class="card span-2">
-      <h2>Surge XT (web instrument · GPL-3.0-or-later, loaded at runtime)</h2>
+    <section class="card span-2" id="webInstrumentCard">
+      <div class="card-header-row">
+        <h2 id="instrumentCardTitle">Web Instrument · Surge XT (loaded at runtime)</h2>
+        <span id="instrumentLicenseBadge" class="badge license-badge">GPL-3.0-or-later</span>
+      </div>
       <div class="row">
-        <button id="surgeTrackBtn">New Surge Track</button>
-        <select id="surgeRole"><option value="">any role</option></select>
-        <select id="surgePreset"></select>
+        <label>Instrument:
+          <select id="instrumentSelect" aria-label="Web Instrument">
+            <option value="surge-xt-wasm">Surge XT (GPL-3.0-or-later)</option>
+          </select>
+        </label>
+        <button id="surgeTrackBtn">New Surge XT Track</button>
+        <select id="surgeRole" aria-label="Preset Role"><option value="">any role</option></select>
+        <select id="surgeCategory" aria-label="Preset Category"><option value="">any category</option></select>
+        <input id="surgeSearch" type="search" placeholder="Filter presets…" aria-label="Filter presets">
+        <select id="surgePreset" aria-label="Preset"></select>
         <button id="surgeShuffleBtn" class="secondary">Shuffle</button>
+      </div>
+      <div class="row">
         <button id="surgeHoldBtn" class="secondary">Hold C4</button>
         <button id="surgeFreezeBtn" class="secondary">❄ Freeze &amp; Upload Stem</button>
         <button id="surgeUnfreezeBtn" class="secondary">Unfreeze</button>
+        <span id="surgeStatus" class="badge">No instrument track</span>
       </div>
-      <div class="row"><span id="surgeStatus" class="badge">No Surge track</span></div>
+      <details id="instrumentLegalDetails" class="legal-disclosure">
+        <summary>Open-Source Notices / Source</summary>
+        <div class="legal-body">
+          <div class="row">
+            <span id="instrumentNoticeLicense" class="badge license-badge">GPL-3.0-or-later</span>
+            <a id="instrumentSourceLink" class="legal-link" href="https://github.com/signalsandsorcery/surge-wasm-headless" target="_blank" rel="noopener noreferrer">Corresponding Source</a>
+            <a class="legal-link" href="https://signalsandsorcery.com/open-source-notices/" target="_blank" rel="noopener noreferrer">All Open-Source Notices</a>
+          </div>
+          <div class="legal-source-line">
+            <span>Live <code>wasm_synth_source_info()</code>:</span>
+            <code id="instrumentSourceInfoText">Not yet instantiated — load a track or preset to query wasm_synth_source_info()</code>
+          </div>
+          <p id="instrumentWarrantyText" class="legal-note">Provided "AS IS", without warranty of any kind, express or implied (including merchantability or fitness for a particular purpose; see applicable open-source license).</p>
+          <p class="legal-note">Unofficial headless WebAssembly build — not affiliated with upstream trademark owners</p>
+        </div>
+      </details>
     </section>
 
     <section class="card">
@@ -112,6 +140,29 @@
       <pre id="log">Initializing Studio SaaS session...</pre>
     </section>
   </main>
+
+  <footer class="site-footer">
+    <details id="footerLegalDetails" class="legal-disclosure">
+      <summary>
+        <span>Open-Source Notices / Source</span>
+        <span id="footerLicenseBadge" class="badge license-badge">GPL-3.0-or-later</span>
+      </summary>
+      <div class="legal-body">
+        <div class="row">
+          <span>Active WebAssembly instrument: <strong id="footerInstrumentName">Surge XT</strong></span>
+          <a id="footerSourceLink" class="legal-link" href="https://github.com/signalsandsorcery/surge-wasm-headless" target="_blank" rel="noopener noreferrer">Corresponding Source</a>
+          <a class="legal-link" href="https://signalsandsorcery.com/open-source-notices/" target="_blank" rel="noopener noreferrer">Open-Source Notices</a>
+          <a class="legal-link" href="https://signalsandsorcery.com/terms-of-service/" target="_blank" rel="noopener noreferrer">Terms of Service</a>
+        </div>
+        <div class="legal-source-line">
+          <span>Live <code>wasm_synth_source_info()</code>:</span>
+          <code id="footerSourceInfoText">Not yet instantiated — load a track or preset to query wasm_synth_source_info()</code>
+        </div>
+        <p class="legal-note">Runtime WebAssembly synthesizers execute in isolated linear memories behind the MIT-licensed <code>WEB_INSTRUMENT_ABI_V1</code> table and are provided "AS IS", without warranty of any kind, express or implied.</p>
+        <p class="legal-note">Unofficial headless WebAssembly build — not affiliated with upstream trademark owners</p>
+      </div>
+    </details>
+  </footer>
 
   <script type="module" src="/studio-app.js"></script>
 </body>

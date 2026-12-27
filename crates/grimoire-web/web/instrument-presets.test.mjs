@@ -103,6 +103,125 @@ test("a document that is not a schema-1 manifest is refused", async () => {
   await assert.rejects(missing.load(), /HTTP 404/);
 });
 
+test("lists categories, filters presets by category and search query, and picks role-matched defaults", async () => {
+  const multiEntries = [
+    {
+      id: "f/warm-pad",
+      name: "Warm Analog Pad",
+      role: "pad",
+      category: "Pads",
+      source: "factory",
+      fxpPath: "p/warm-pad.fxp",
+      sha256: sha(padA),
+      requiredAssets: [],
+      shuffleEligible: true,
+    },
+    {
+      id: "f/glass-pad",
+      name: "Glass Bells",
+      role: "pad",
+      category: "Ambient",
+      source: "factory",
+      fxpPath: "p/glass.fxp",
+      sha256: sha(padB),
+      requiredAssets: [],
+      shuffleEligible: true,
+    },
+    {
+      id: "f/ shimmer-pad",
+      name: "Shimmer Choir",
+      role: "pad",
+      category: "Pads",
+      source: "factory",
+      fxpPath: "p/shimmer.fxp",
+      sha256: sha(padB),
+      requiredAssets: [],
+      shuffleEligible: true,
+    },
+    {
+      id: "f/acid-bass",
+      name: "Acid 303 Sub",
+      role: "bass",
+      category: "Bass",
+      source: "factory",
+      fxpPath: "p/acid.fxp",
+      sha256: sha(bass),
+      requiredAssets: [],
+      shuffleEligible: true,
+    },
+    {
+      id: "f/init-patch",
+      name: "Init Patch",
+      role: "template",
+      category: "Templates",
+      source: "factory",
+      fxpPath: "p/init.fxp",
+      sha256: sha(bass),
+      requiredAssets: [],
+      shuffleEligible: false,
+    },
+  ];
+  const { fetch } = fakeServer({ "/m.json": manifest(multiEntries) });
+  const lib = new PresetLibrary({ manifestUrl: "http://h/m.json", fetch, random: () => 0 });
+  await lib.load();
+
+  assert.deepEqual(lib.categories(), [
+    ["Pads", 2],
+    ["Ambient", 1],
+    ["Bass", 1],
+  ]);
+  assert.deepEqual(lib.categories({ role: "pad" }), [
+    ["Pads", 2],
+    ["Ambient", 1],
+  ]);
+  assert.deepEqual(lib.categories({ role: "bass" }), [["Bass", 1]]);
+  assert.deepEqual(lib.categories({ all: true }), [
+    ["Pads", 2],
+    ["Ambient", 1],
+    ["Bass", 1],
+    ["Templates", 1],
+  ]);
+
+  assert.deepEqual(
+    lib.list({ category: "Pads" }).map((p) => p.id),
+    ["f/warm-pad", "f/ shimmer-pad"],
+  );
+  assert.deepEqual(
+    lib.list({ query: "BELLS" }).map((p) => p.id),
+    ["f/glass-pad"],
+  );
+  assert.deepEqual(
+    lib.list({ role: "pad", category: "Pads", query: "choir" }).map((p) => p.id),
+    ["f/ shimmer-pad"],
+  );
+  assert.deepEqual(
+    lib.list({ search: "303" }).map((p) => p.id),
+    ["f/acid-bass"],
+  );
+  assert.deepEqual(lib.list({ role: "bass", query: "choir" }), []);
+
+  assert.equal(
+    lib.shuffle({ role: "pad", category: "Pads", exclude: "f/warm-pad" }).id,
+    "f/ shimmer-pad",
+  );
+  assert.equal(
+    lib.shuffle({ role: "pad", query: "bells" }).id,
+    "f/glass-pad",
+  );
+  assert.equal(lib.shuffle({ role: "pad", query: "nonexistent" }), null);
+
+  assert.equal(lib.pickDefault({ role: "bass" }).id, "f/acid-bass");
+  assert.equal(lib.pickDefault({ role: "lead" }).role, "pad", "falls back to pad when requested role is absent");
+
+  const bassOnly = new PresetLibrary({
+    manifestUrl: "http://h/m.json",
+    fetch: fakeServer({ "/m.json": manifest([multiEntries[3]]) }).fetch,
+    random: () => 0,
+  });
+  await bassOnly.load();
+  assert.equal(bassOnly.pickDefault({ role: "pad" }).id, "f/acid-bass", "falls back to any eligible preset when no pad exists");
+});
+
 const REAL = process.env.SURGE_PRESET_MANIFEST;
 test("every preset in the real Surge manifest verifies", { skip: !REAL && "set SURGE_PRESET_MANIFEST" }, async () => {
   const root = dirname(REAL);

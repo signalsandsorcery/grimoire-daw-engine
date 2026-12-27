@@ -139,3 +139,75 @@ pre {
   max-height: 170px;
   overflow: auto;
 }
+
+.card-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.card-header-row h2 { margin: 0; }
+
+.badge.license-badge {
+  color: #b9ccff;
+  border-color: rgba(82, 113, 255, 0.45);
+  background: rgba(82, 113, 255, 0.14);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.legal-disclosure {
+  margin-top: 10px;
+  background: #11141c;
+  border: 1px solid #232838;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legal-disclosure summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #cfd5e6;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.legal-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.legal-source-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+.legal-source-line code {
+  background: #0b0d12;
+  border: 1px solid #232838;
+  border-radius: 4px;
+  padding: 2px 6px;
+  color: #d6def5;
+  word-break: break-all;
+}
+.legal-link {
+  color: #9fb3ff;
+  text-decoration: underline;
+}
+.legal-note {
+  margin: 0;
+  line-height: 1.4;
+}
+
+.site-footer {
+  max-width: 1220px;
+  margin: 0 auto 28px;
+  padding: 0 20px;
+}
+.site-footer .legal-disclosure {
+  margin-top: 0;
+}

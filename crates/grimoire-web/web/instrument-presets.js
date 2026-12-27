@@ -122,15 +122,23 @@ export class PresetLibrary {
     return this.byId.get(id) || null;
   }
 
-  /** Presets matching every given field (`role`, `category`, `source`) and, unless `all`, shuffle-eligible. */
-  list({ role, category, source, all = false } = {}) {
+  /**
+   * Presets matching every given field (`role`, `category`, `source`, and case-insensitive substring `query`/`search`)
+   * and, unless `all`, shuffle-eligible.
+   */
+  list({ role, category, source, query, search, all = false } = {}) {
     if (!this.manifest) throw new Error("call load() first");
+    const needle = String(query ?? search ?? "").trim().toLowerCase();
     return this.manifest.presets.filter(
       (p) =>
         (all || p.shuffleEligible) &&
         (role === undefined || p.role === role) &&
         (category === undefined || p.category === category) &&
-        (source === undefined || p.source === source),
+        (source === undefined || p.source === source) &&
+        (!needle ||
+          [p.name, p.category, p.role, p.id, p.fxpPath].some(
+            (v) => typeof v === "string" && v.toLowerCase().includes(needle),
+          )),
     );
   }
 
@@ -142,14 +150,40 @@ export class PresetLibrary {
   }
 
   /**
-   * A random shuffle-eligible preset with the given role/category, never `exclude` (the one playing) unless it is
-   * the only one. Returns null if none match.
+   * Category names with their count of matching presets (shuffle-eligible unless `all`), most first.
+   * Pass `{ role }` to count categories within a specific role.
    */
-  shuffle({ role, category, exclude } = {}) {
-    const pool = this.list({ role, category });
+  categories({ role, source, all = false } = {}) {
+    const counts = new Map();
+    for (const p of this.list({ role, source, all })) {
+      if (p.category) counts.set(p.category, (counts.get(p.category) || 0) + 1);
+    }
+    return [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+  }
+
+  /**
+   * A random shuffle-eligible preset matching the given `role`, `category`, `source` and `query`/`search`, never
+   * `exclude` (the one playing) unless it is the only one. Returns null if none match.
+   */
+  shuffle({ role, category, source, query, search, exclude } = {}) {
+    const pool = this.list({ role, category, source, query, search });
     const others = pool.length > 1 ? pool.filter((p) => p.id !== exclude) : pool;
     if (others.length === 0) return null;
     return others[Math.min(others.length - 1, Math.floor(this.o.random() * others.length))];
+  }
+
+  /**
+   * Picks a role-matched default preset when opening or switching instruments: tries the requested filters first,
+   * falls back to `"pad"`, then any shuffle-eligible preset, then the first manifest entry.
+   */
+  pickDefault({ role = "pad", category, query, search } = {}) {
+    return (
+      this.shuffle({ role: role || undefined, category, query, search }) ||
+      (role && role !== "pad" ? this.shuffle({ role: "pad" }) : null) ||
+      this.shuffle() ||
+      this.list({ all: true })[0] ||
+      null
+    );
   }
 
   url(rel) {

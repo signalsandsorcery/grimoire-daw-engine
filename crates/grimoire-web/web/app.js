@@ -1,5 +1,5 @@
 import { formatTransport, linearToDbfs, meterFillRatio } from "/glyphwork.js";
-import { WorkerInstrumentHost } from "/instrument-host.js";
+import { WorkerInstrumentHost, parseSourceInfo } from "/instrument-host.js";
 import { IdbPresetCache, PresetLibrary } from "/instrument-presets.js";
 
 const playBtn = document.getElementById("playBtn");
@@ -291,12 +291,21 @@ choosePluginBtn.addEventListener("click", () => quiet(sendRpc("studio.track.choo
 
 const surgeTrackBtn = document.getElementById("surgeTrackBtn");
 const surgeRole = document.getElementById("surgeRole");
+const surgeCategory = document.getElementById("surgeCategory");
+const surgeSearch = document.getElementById("surgeSearch");
 const surgePreset = document.getElementById("surgePreset");
 const surgeShuffleBtn = document.getElementById("surgeShuffleBtn");
 const surgeHoldBtn = document.getElementById("surgeHoldBtn");
 const surgeFreezeBtn = document.getElementById("surgeFreezeBtn");
 const surgeUnfreezeBtn = document.getElementById("surgeUnfreezeBtn");
 const surgeStatus = document.getElementById("surgeStatus");
+const instrumentLicenseBadge = document.getElementById("instrumentLicenseBadge");
+const instrumentNoticeLicense = document.getElementById("instrumentNoticeLicense");
+const instrumentSourceLink = document.getElementById("instrumentSourceLink");
+const instrumentSourceInfoText = document.getElementById("instrumentSourceInfoText");
+const footerLicenseBadge = document.getElementById("footerLicenseBadge");
+const footerSourceLink = document.getElementById("footerSourceLink");
+const footerSourceInfoText = document.getElementById("footerSourceInfoText");
 
 const surge = { trackId: 0, host: null, lib: null, presetId: null, generation: 0, presetBytes: null, assets: [] };
 const pendingFreeze = new Map(); // requestId -> resolve
@@ -315,10 +324,55 @@ function setSurgeStatus(text) {
   appendLog("Surge: " + text);
 }
 
+function updateSourceDisclosure(sourceInfo) {
+  const parsed = parseSourceInfo(sourceInfo, {
+    license: "GPL-3.0-or-later",
+    sourceUrl: "https://github.com/signalsandsorcery/surge-wasm-headless",
+  });
+  const lic = parsed.license || "Open Source";
+  const text = parsed.raw || "Not yet instantiated";
+  const href = parsed.sourceUrl || "https://signalsandsorcery.com/open-source-notices/";
+  const label = parsed.commit ? `Corresponding Source (${parsed.commit.slice(0, 12)})` : "Corresponding Source";
+  if (instrumentLicenseBadge) instrumentLicenseBadge.textContent = lic;
+  if (instrumentNoticeLicense) instrumentNoticeLicense.textContent = lic;
+  if (footerLicenseBadge) footerLicenseBadge.textContent = lic;
+  if (instrumentSourceInfoText) instrumentSourceInfoText.textContent = text;
+  if (footerSourceInfoText) footerSourceInfoText.textContent = text;
+  if (instrumentSourceLink) {
+    instrumentSourceLink.href = href;
+    instrumentSourceLink.textContent = label;
+  }
+  if (footerSourceLink) {
+    footerSourceLink.href = href;
+    footerSourceLink.textContent = label;
+  }
+}
+
+function fillCategorySelect() {
+  if (!surge.lib || !surgeCategory) return;
+  const role = surgeRole.value || undefined;
+  const keep = surgeCategory.value;
+  const cats = surge.lib.categories({ role });
+  surgeCategory.replaceChildren(
+    new Option("any category", ""),
+    ...cats.map(([c, n]) => new Option(`${c} (${n})`, c)),
+  );
+  surgeCategory.value = keep && cats.some(([c]) => c === keep) ? keep : "";
+}
+
 function fillPresetSelect() {
   const role = surgeRole.value || undefined;
+  const category = (surgeCategory && surgeCategory.value) || undefined;
+  const query = (surgeSearch && surgeSearch.value) || undefined;
+  const matches = surge.lib.list({ role, category, query });
+  if (matches.length === 0) {
+    const empty = new Option("no matching presets", "");
+    empty.disabled = true;
+    surgePreset.replaceChildren(empty);
+    return;
+  }
   surgePreset.replaceChildren(
-    ...surge.lib.list({ role }).map((p) => new Option(`${p.name} (${p.category})`, p.id, false, p.id === surge.presetId)),
+    ...matches.map((p) => new Option(`${p.name} (${p.category})`, p.id, false, p.id === surge.presetId)),
   );
 }
 
@@ -342,6 +396,7 @@ async function createSurgeTrack() {
     surge.lib = new PresetLibrary({ manifestUrl: info.presetManifestUrl, cache: new IdbPresetCache() });
     await surge.lib.load();
     surgeRole.replaceChildren(new Option("any role", ""), ...surge.lib.roles().map(([r, n]) => new Option(`${r} (${n})`, r)));
+    fillCategorySelect();
     surge.host = new WorkerInstrumentHost({
       ring,
       ringUrl,
@@ -353,19 +408,24 @@ async function createSurgeTrack() {
       wasmModule,
       sampleRate: audioCtx.sampleRate,
       onFault: (m) => setSurgeStatus("instrument fault: " + m),
+      onSourceInfo: updateSourceDisclosure,
     });
   }
   surge.trackId = made.trackId;
   surge.presetId = null;
   fillPresetSelect();
   setSurgeStatus(`track ${made.trackId} ready`);
-  const first = surge.lib.shuffle({ role: surgeRole.value || "pad" }) || surge.lib.list()[0];
-  await choosePreset(first.id);
+  const first = surge.lib.pickDefault({
+    role: surgeRole.value || "pad",
+    category: (surgeCategory && surgeCategory.value) || undefined,
+    query: (surgeSearch && surgeSearch.value) || undefined,
+  });
+  if (first) await choosePreset(first.id);
 }
 
 /** Records the choice in the engine, fetches the preset (cache first) and crossfades to it on a new Worker. */
 async function choosePreset(presetId) {
-  if (!surge.host) return;
+  if (!presetId || !surge.host) return;
   const { generation } = await sendRpc("studio.track.choose_preset", { trackId: surge.trackId, presetId });
   surge.generation = generation;
   const t0 = performance.now();
@@ -376,6 +436,7 @@ async function choosePreset(presetId) {
   surge.presetId = presetId;
   surge.presetBytes = preset;
   surge.assets = assets;
+  fillPresetSelect();
   surgePreset.value = presetId;
   const total = (performance.now() - t0).toFixed(0);
   setSurgeStatus(`${entry.name} (${entry.category}) on track ${surge.trackId}: loaded in ${total} ms`);
@@ -419,12 +480,26 @@ const surgeAction = (fn) => async () => {
 };
 surgeTrackBtn.addEventListener("click", surgeAction(createSurgeTrack));
 surgePreset.addEventListener("change", surgeAction(() => choosePreset(surgePreset.value)));
-surgeRole.addEventListener("change", () => surge.lib && fillPresetSelect());
+surgeRole.addEventListener("change", () => {
+  if (!surge.lib) return;
+  fillCategorySelect();
+  fillPresetSelect();
+});
+if (surgeCategory) surgeCategory.addEventListener("change", () => surge.lib && fillPresetSelect());
+if (surgeSearch) surgeSearch.addEventListener("input", () => surge.lib && fillPresetSelect());
 surgeShuffleBtn.addEventListener(
   "click",
   surgeAction(async () => {
-    const pick = surge.lib && surge.lib.shuffle({ role: surgeRole.value || undefined, exclude: surge.presetId });
+    const pick =
+      surge.lib &&
+      surge.lib.shuffle({
+        role: surgeRole.value || undefined,
+        category: (surgeCategory && surgeCategory.value) || undefined,
+        query: (surgeSearch && surgeSearch.value) || undefined,
+        exclude: surge.presetId,
+      });
     if (pick) await choosePreset(pick.id);
+    else setSurgeStatus("no matching presets to shuffle");
   }),
 );
 surgeFreezeBtn.addEventListener("click", surgeAction(freezeSurgeTrack));
