@@ -800,3 +800,39 @@ fn worklet_module_imports_and_instrument_modules_are_served() {
         );
     }
 }
+
+#[test]
+fn studio_web_ui_serves_multi_instrument_controls_and_open_source_disclosures() {
+    let dir = TempDir::new("ui_notices");
+    let srv = RunningServer::start_local("127.0.0.1:0", &dir.path).unwrap();
+    let addr = srv.addr();
+
+    let (st, _, html_bytes) = http_req(addr, "GET", "/", &[], &[]);
+    assert_eq!(st, 200);
+    let html = String::from_utf8(html_bytes).unwrap();
+    for expected in [
+        "id=\"instrumentSelect\"",
+        "id=\"surgeCategory\"",
+        "id=\"surgeSearch\"",
+        "id=\"instrumentLegalDetails\"",
+        "id=\"footerLegalDetails\"",
+        "Open-Source Notices / Source",
+        "Unofficial headless WebAssembly build — not affiliated with upstream trademark owners",
+    ] {
+        assert!(html.contains(expected), "index.html missing {expected}");
+    }
+
+    let (st, _, app_bytes) = http_req(addr, "GET", "/studio-app.js", &[], &[]);
+    assert_eq!(st, 200);
+    let app_js = String::from_utf8(app_bytes).unwrap();
+    for expected in [
+        "webInstrumentsFromCatalog",
+        "parseSourceInfo",
+        "onSourceInfo",
+    ] {
+        assert!(
+            app_js.contains(expected),
+            "studio-app.js missing {expected}"
+        );
+    }
+}

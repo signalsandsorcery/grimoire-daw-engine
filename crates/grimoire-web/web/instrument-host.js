@@ -9,15 +9,133 @@
 // { type: "instrumentRing", ring, id }, reporting { type: "instrumentRingRetired", ids }; pass those messages to
 // handleMessage(). Latency is the ring target (default 512 frames, about 11 ms at 48 kHz).
 
+export const DEFAULT_WEB_INSTRUMENT_ID = "surge-xt-wasm";
+
+const KNOWN_INSTRUMENT_LABELS = {
+  "surge-xt-wasm": "Surge XT",
+  "surge-xt": "Surge XT",
+  "obxf-wasm": "OB-Xf",
+  obxf: "OB-Xf",
+  "ob-xf": "OB-Xf",
+  "msfa-wasm": "MSFA FM",
+  msfa: "MSFA FM",
+  "open303-wasm": "Open303",
+  open303: "Open303",
+  "sfizz-wasm": "sfizz",
+  sfizz: "sfizz",
+  "eurorack-wasm": "Eurorack DSP",
+  "eurorack-plaits-wasm": "Eurorack Plaits",
+  plaits: "Eurorack Plaits",
+  "eurorack-rings-wasm": "Eurorack Rings",
+  rings: "Eurorack Rings",
+  "eurorack-elements-wasm": "Eurorack Elements",
+  elements: "Eurorack Elements",
+  "eurorack-clouds-wasm": "Eurorack Clouds",
+  clouds: "Eurorack Clouds",
+};
+
+const SPDX_PATTERN =
+  /\b(AGPL-3\.0-or-later|AGPL-3\.0-only|GPL-3\.0-or-later|GPL-3\.0-only|GPL-2\.0-or-later|GPL-2\.0-only|LGPL-3\.0-or-later|LGPL-3\.0-only|LGPL-2\.1-or-later|LGPL-2\.1-only|Apache-2\.0|BSD-3-Clause|BSD-2-Clause|MPL-2\.0|MIT|ISC)\b/;
+
+function safeHttpUrl(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const u = new URL(value.trim());
+    return u.protocol === "https:" || u.protocol === "http:" ? u.href.replace(/\/$/, "") : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Human-readable display name for a web-instrument catalog entry. */
+export function formatInstrumentLabel(entry) {
+  if (!entry) return "Web Instrument";
+  if (typeof entry.name === "string" && entry.name.trim()) return entry.name.trim();
+  const known = KNOWN_INSTRUMENT_LABELS[entry.id] || KNOWN_INSTRUMENT_LABELS[entry.instrumentId];
+  if (known) return known;
+  const raw = String(entry.instrumentId || entry.id || "Web Instrument").replace(/-wasm$/i, "");
+  return raw
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+/**
+ * Extracts loadable `webInstrument` / `web-instrument` entries from a plugin catalog (`bridge.plugins.list()`),
+ * defaulting `defaultId` to `preferredId` (`surge-xt-wasm`) when present.
+ */
+export function webInstrumentsFromCatalog(catalog, preferredId = DEFAULT_WEB_INSTRUMENT_ID) {
+  const list = Array.isArray(catalog) ? catalog : (catalog && Array.isArray(catalog.plugins) ? catalog.plugins : []);
+  const instruments = list
+    .filter(
+      (p) =>
+        p &&
+        (p.kind === "webInstrument" || p.kind === "web-instrument") &&
+        p.loadable !== false &&
+        typeof p.id === "string",
+    )
+    .map((p) => ({
+      ...p,
+      label: formatInstrumentLabel(p),
+      moduleUrl: p.url || p.moduleUrl || null,
+    }));
+  const defaultEntry = instruments.find((p) => p.id === preferredId) || instruments[0] || null;
+  return { instruments, defaultId: defaultEntry ? defaultEntry.id : null };
+}
+
+/**
+ * Parses the single-line string returned by `wasm_synth_source_info()` (license, Corresponding Source repository
+ * URL, and build commit SHA) with optional catalog fallbacks (`{ license, sourceUrl }`).
+ */
+export function parseSourceInfo(sourceInfo, fallback = {}) {
+  const raw = typeof sourceInfo === "string" && sourceInfo.trim() ? sourceInfo.trim() : null;
+  let urlToken = null;
+  if (raw) {
+    const m = raw.match(/https?:\/\/[^\s)]+/);
+    if (m) urlToken = m[0].replace(/[.,;]+$/, "");
+  }
+  const repoUrl = safeHttpUrl(urlToken) || safeHttpUrl(fallback.sourceUrl);
+  let license = null;
+  if (raw) {
+    const spdx = raw.match(SPDX_PATTERN);
+    if (spdx) license = spdx[1];
+  }
+  if (!license && typeof fallback.license === "string" && fallback.license.trim()) {
+    license = fallback.license.trim();
+  }
+  let commit = null;
+  if (raw) {
+    const withoutUrl = urlToken ? raw.replace(urlToken, " ") : raw;
+    const shaMatch = withoutUrl.match(/\b([0-9a-f]{7,40})\b/i);
+    if (shaMatch) commit = shaMatch[1].toLowerCase();
+  }
+  let sourceUrl = repoUrl;
+  if (repoUrl && commit && /^https:\/\/github\.com\/[^/]+\/[^/]+$/i.test(repoUrl)) {
+    sourceUrl = `${repoUrl}/tree/${commit}`;
+  }
+  return {
+    raw,
+    license,
+    repoUrl,
+    commit,
+    sourceUrl,
+    noWarranty:
+      'Provided "AS IS", without warranty of any kind, express or implied (including merchantability or fitness for a particular purpose; see applicable open-source license).',
+    nonAffiliation: "Unofficial headless WebAssembly build — not affiliated with upstream trademark owners",
+  };
+}
+
 export class WorkerInstrumentHost {
   /**
-   * @param o.ring        the Aethergate ring module (import(ringUrl))
-   * @param o.ringUrl     its URL, for the Workers
-   * @param o.port        the worklet node's MessagePort
-   * @param o.workerUrl   URL of instrument-worker.js
-   * @param o.registerUrl URL of the instrument's registration module (loaded at runtime, never bundled)
-   * @param o.id          the instrument's registry id
-   * @param o.wasmModule  compiled WebAssembly.Module of the instrument
+   * @param o.ring         the Aethergate ring module (import(ringUrl))
+   * @param o.ringUrl      its URL, for the Workers
+   * @param o.port         the worklet node's MessagePort
+   * @param o.workerUrl    URL of instrument-worker.js
+   * @param o.registerUrl  URL of the instrument's registration module (loaded at runtime, never bundled)
+   * @param o.id           the instrument's registry id
+   * @param o.wasmModule   compiled WebAssembly.Module of the instrument
+   * @param o.onSourceInfo optional callback receiving `sourceInfo` when an active Worker reports `ready`
    */
   constructor(o) {
     if (typeof SharedArrayBuffer === "undefined" || (typeof crossOriginIsolated !== "undefined" && !crossOriginIsolated)) {
@@ -29,6 +147,7 @@ export class WorkerInstrumentHost {
     this.live = new Map(); // id -> { worker, events }
     this.current = null; // id whose events get new MIDI
     this.held = new Map(); // "channel:key" -> [status, key, velocity]
+    this.sourceInfo = null; // latest wasm_synth_source_info() string from an active Worker
   }
 
   startMessage(extra) {
@@ -84,6 +203,8 @@ export class WorkerInstrumentHost {
       worker.postMessage({ type: "stop" });
       return { ...ready, superseded: true };
     }
+    this.sourceInfo = ready.sourceInfo ?? null;
+    if (typeof this.o.onSourceInfo === "function") this.o.onSourceInfo(this.sourceInfo);
     const events = new ring.EventRing(eventsSab);
     // Notes still held carry over onto the new sound.
     for (const [status, key, velocity] of this.held.values()) events.push(ring.ASAP, status, key, velocity);

@@ -6,10 +6,13 @@ import {
   triggerPadStatus,
 } from "/glyphwork.js";
 import { createWebSaasBridge } from "/studio-bridge.js";
-import { WorkerInstrumentHost } from "/instrument-host.js";
+import {
+  DEFAULT_WEB_INSTRUMENT_ID,
+  WorkerInstrumentHost,
+  parseSourceInfo,
+  webInstrumentsFromCatalog,
+} from "/instrument-host.js";
 import { IdbPresetCache, PresetLibrary } from "/instrument-presets.js";
-
-const SURGE_PLUGIN_ID = "surge-xt-wasm";
 
 const personaSelect = document.getElementById("personaSelect");
 const authBadge = document.getElementById("authBadge");
@@ -63,8 +66,15 @@ const bridge = createWebSaasBridge({
     dbReadout.textContent = `${linearToDbfs(pk).toFixed(1)} dBFS`;
   },
   onWorkletMessage: (msg) => {
-    if (msg.type === "instrumentRingRetired" && surge.host) surge.host.handleMessage(msg);
-    else if (msg.type === "instrumentFault") setSurgeStatus("instrument fault: " + msg.message);
+    if (msg.type === "instrumentRingRetired") {
+      for (const host of retiredHosts) {
+        host.handleMessage(msg);
+        if (host.live.size === 0) retiredHosts.delete(host);
+      }
+      if (instrumentState.host) instrumentState.host.handleMessage(msg);
+    } else if (msg.type === "instrumentFault") {
+      setInstrumentStatus("instrument fault: " + msg.message);
+    }
   },
 });
 
@@ -138,9 +148,9 @@ function renderState(detail) {
     row.className = "track-row";
     const meta = document.createElement("div");
     meta.className = "track-meta";
-    meta.innerHTML = `<strong>${tr.name}</strong>
+    meta.innerHTML = `<strong>${escapeHtml(tr.name)}</strong>
       <span class="pill">#${tr.id} · ${Math.round(tr.tone_hz)} Hz</span>
-      <span class="pill">${tr.plugin_id}</span>
+      <span class="pill">${escapeHtml(tr.plugin_id)}</span>
       ${tr.preset_id ? `<span class="pill">${escapeHtml(tr.preset_id)}</span>` : ""}
       ${tr.frozen ? `<span class="pill frozen">Frozen</span>` : ""}
       ${tr.muted ? `<span class="pill">Muted</span>` : ""}`;
@@ -159,18 +169,23 @@ function renderState(detail) {
     });
     actions.appendChild(muteBtn);
 
-    const isSurge = tr.plugin_id === SURGE_PLUGIN_ID;
+    const webEntry = webInstrumentCatalog.get(tr.plugin_id);
+    const isWebInst = Boolean(webEntry) || tr.plugin_id === DEFAULT_WEB_INSTRUMENT_ID;
+    const instLabel = webEntry ? webEntry.label : "Surge XT";
     const frzBtn = document.createElement("button");
     frzBtn.className = "secondary";
-    frzBtn.textContent = tr.frozen ? "Unfreeze" : isSurge ? "Open in Surge" : "Freeze";
+    frzBtn.textContent = tr.frozen ? "Unfreeze" : isWebInst ? `Open in ${instLabel}` : "Freeze";
     frzBtn.dataset.freezeTrackId = String(tr.id);
     frzBtn.addEventListener("click", async () => {
-      // A web instrument renders in the browser: open it in the Surge card, whose Freeze uploads the stem.
-      if (isSurge && !tr.frozen) return surgeAction(() => openSurgeTrack(tr))();
+      // A web instrument renders in the browser: open it in the Web Instrument card, whose Freeze uploads the stem.
+      if (isWebInst && !tr.frozen) return instrumentAction(() => openInstrumentTrack(tr))();
       const method = tr.frozen ? "unfreeze_track" : "freeze_track";
-      const res = await bridge.tools.execute(method, { trackId: tr.id }, { mirror: !isSurge });
+      const res = await bridge.tools.execute(method, { trackId: tr.id }, { mirror: !isWebInst });
       renderState(res.detail);
       await refreshRevisions();
+      if (isWebInst && tr.frozen && instrumentState.trackId === tr.id && instrumentState.presetId) {
+        await choosePreset(instrumentState.presetId);
+      }
       appendLog(`${tr.frozen ? "Unfroze" : "Froze"} track ${tr.id}`);
     });
     actions.appendChild(frzBtn);
@@ -395,16 +410,21 @@ audioUploadInput.addEventListener("change", async () => {
   appendLog(`Uploaded ${file.name} (${sha.slice(0, 12)}...)`);
 });
 
-// ---- Surge XT: a web instrument track ------------------------------------------------------------------------
+// ---- Web Instruments: runtime-loaded WebAssembly synths & presets --------------------------------------------
 //
-// The server records the track, its plugin and preset; the page renders the instrument, each preset on its own
-// Worker (instrument-host.js) so a change never stalls audio. A freeze renders offline on another Worker, is
-// encoded as WAV and uploaded to the blob store, and the track is frozen with that blob (`blobSha256`), so the
-// stem lives with the project. The instrument (GPL-3.0-or-later, signalsandsorcery/surge-wasm-headless) is
-// fetched at runtime from the URLs in the server's plugin catalog; this page never bundles it.
+// The server records the track, its plugin and preset; the page renders the chosen web instrument, each preset on
+// its own Worker (instrument-host.js) so a change never stalls audio. A freeze renders offline on another Worker,
+// is encoded as WAV and uploaded to the blob store, and the track is frozen with that blob (`blobSha256`), so the
+// stem lives with the project. Instruments are fetched at runtime from the URLs in the server's plugin catalog
+// (`bridge.plugins.list()`) and report their exact Corresponding Source via `wasm_synth_source_info()`.
 
+const instrumentCardTitle = document.getElementById("instrumentCardTitle");
+const instrumentLicenseBadge = document.getElementById("instrumentLicenseBadge");
+const instrumentSelect = document.getElementById("instrumentSelect");
 const surgeTrackBtn = document.getElementById("surgeTrackBtn");
 const surgeRole = document.getElementById("surgeRole");
+const surgeCategory = document.getElementById("surgeCategory");
+const surgeSearch = document.getElementById("surgeSearch");
 const surgePreset = document.getElementById("surgePreset");
 const surgeShuffleBtn = document.getElementById("surgeShuffleBtn");
 const surgeHoldBtn = document.getElementById("surgeHoldBtn");
@@ -412,102 +432,387 @@ const surgeFreezeBtn = document.getElementById("surgeFreezeBtn");
 const surgeUnfreezeBtn = document.getElementById("surgeUnfreezeBtn");
 const surgeStatus = document.getElementById("surgeStatus");
 
-const surge = { trackId: 0, host: null, lib: null, presetId: null, generation: 0, presetBytes: null, assets: [] };
+const instrumentNoticeLicense = document.getElementById("instrumentNoticeLicense");
+const instrumentSourceLink = document.getElementById("instrumentSourceLink");
+const instrumentSourceInfoText = document.getElementById("instrumentSourceInfoText");
+const instrumentWarrantyText = document.getElementById("instrumentWarrantyText");
+const footerLicenseBadge = document.getElementById("footerLicenseBadge");
+const footerInstrumentName = document.getElementById("footerInstrumentName");
+const footerSourceLink = document.getElementById("footerSourceLink");
+const footerSourceInfoText = document.getElementById("footerSourceInfoText");
+
+const webInstrumentCatalog = new Map(); // pluginId -> normalized catalog entry
+const compiledBundles = new Map(); // pluginId -> Promise<{ entry, wasmModule, lib }>
+const presetLibraries = new Map(); // manifestUrl -> Promise<PresetLibrary>
+const liveSourceByPlugin = new Map(); // pluginId -> latest wasm_synth_source_info() string
+const retiredHosts = new Set(); // outgoing hosts awaiting instrumentRingRetired
+const sharedPresetCache = new IdbPresetCache();
+let ringBundlePromise = null;
+
+const instrumentState = {
+  pluginId: DEFAULT_WEB_INSTRUMENT_ID,
+  entry: null,
+  trackId: 0,
+  host: null,
+  lib: null,
+  presetId: null,
+  generation: 0,
+  presetBytes: null,
+  assets: [],
+};
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
-function setSurgeStatus(text) {
-  surgeStatus.textContent = text;
-  appendLog("Surge: " + text);
+function currentInstrumentLabel() {
+  return (instrumentState.entry && instrumentState.entry.label) || "Instrument";
 }
 
-const surgeAction = (fn) => async () => {
+function setInstrumentStatus(text) {
+  surgeStatus.textContent = text;
+  appendLog(`${currentInstrumentLabel()}: ${text}`);
+}
+
+const instrumentAction = (fn) => async () => {
   try {
     await fn();
   } catch (err) {
-    setSurgeStatus("error: " + (err.message || err));
+    setInstrumentStatus("error: " + (err.message || err));
   }
 };
 
-function fillPresetSelect() {
+function updateInstrumentChrome(entry) {
+  const label = (entry && entry.label) || "Surge XT";
+  instrumentCardTitle.textContent = `Web Instrument · ${label} (loaded at runtime)`;
+  surgeTrackBtn.textContent = `New ${label} Track`;
+  updateLegalDisclosure(entry, entry ? liveSourceByPlugin.get(entry.id) || null : null);
+}
+
+function updateLegalDisclosure(entry, liveSourceInfo) {
+  const parsed = parseSourceInfo(liveSourceInfo, {
+    license: entry && entry.license,
+    sourceUrl: entry && entry.sourceUrl,
+  });
+  const licenseLabel = parsed.license || "Open Source";
+  const label = (entry && entry.label) || "Surge XT";
+  const readout =
+    parsed.raw || "Not yet instantiated — load a track or preset to query wasm_synth_source_info()";
+  const href = parsed.sourceUrl || "https://signalsandsorcery.com/open-source-notices/";
+  const linkText = parsed.commit
+    ? `Corresponding Source (${parsed.commit.slice(0, 12)})`
+    : "Corresponding Source";
+
+  instrumentLicenseBadge.textContent = licenseLabel;
+  instrumentNoticeLicense.textContent = licenseLabel;
+  footerLicenseBadge.textContent = licenseLabel;
+  footerInstrumentName.textContent = label;
+  instrumentSourceInfoText.textContent = readout;
+  footerSourceInfoText.textContent = readout;
+  instrumentSourceLink.href = href;
+  instrumentSourceLink.textContent = linkText;
+  footerSourceLink.href = href;
+  footerSourceLink.textContent = linkText;
+  instrumentWarrantyText.textContent = parsed.noWarranty;
+}
+
+function fillRoleSelect(preferredRole) {
+  if (!instrumentState.lib) {
+    surgeRole.replaceChildren(new Option("any role", ""));
+    return;
+  }
+  const roles = instrumentState.lib.roles();
+  surgeRole.replaceChildren(
+    new Option("any role", ""),
+    ...roles.map(([r, n]) => new Option(`${r} (${n})`, r)),
+  );
+  if (preferredRole && roles.some(([r]) => r === preferredRole)) {
+    surgeRole.value = preferredRole;
+  } else {
+    surgeRole.value = "";
+  }
+}
+
+function fillCategorySelect(preferredCategory) {
+  if (!instrumentState.lib) {
+    surgeCategory.replaceChildren(new Option("any category", ""));
+    return;
+  }
   const role = surgeRole.value || undefined;
+  const cats = instrumentState.lib.categories({ role });
+  const keep = preferredCategory !== undefined ? preferredCategory : surgeCategory.value;
+  surgeCategory.replaceChildren(
+    new Option("any category", ""),
+    ...cats.map(([c, n]) => new Option(`${c} (${n})`, c)),
+  );
+  if (keep && cats.some(([c]) => c === keep)) {
+    surgeCategory.value = keep;
+  } else {
+    surgeCategory.value = "";
+  }
+}
+
+function fillPresetSelect() {
+  if (!instrumentState.lib) {
+    surgePreset.replaceChildren();
+    return;
+  }
+  const matches = instrumentState.lib.list({
+    role: surgeRole.value || undefined,
+    category: surgeCategory.value || undefined,
+    query: surgeSearch.value || undefined,
+  });
+  if (matches.length === 0) {
+    const empty = new Option("no matching presets", "");
+    empty.disabled = true;
+    surgePreset.replaceChildren(empty);
+    return;
+  }
   surgePreset.replaceChildren(
-    ...surge.lib.list({ role }).map((p) => new Option(`${p.name} (${p.category})`, p.id, false, p.id === surge.presetId)),
+    ...matches.map((p) => new Option(`${p.name} (${p.category})`, p.id, false, p.id === instrumentState.presetId)),
   );
 }
 
-/** Loads the instrument (once): the catalog entry, the ring module, the compiled wasm and the preset library. */
-async function ensureSurgeHost() {
+async function loadPresetLibrary(manifestUrl) {
+  if (!manifestUrl) return null;
+  if (!presetLibraries.has(manifestUrl)) {
+    const promise = (async () => {
+      const lib = new PresetLibrary({ manifestUrl, cache: sharedPresetCache });
+      await lib.load();
+      return lib;
+    })().catch((err) => {
+      presetLibraries.delete(manifestUrl);
+      throw err;
+    });
+    presetLibraries.set(manifestUrl, promise);
+  }
+  return presetLibraries.get(manifestUrl);
+}
+
+async function ensureRingBundle(ctx) {
+  if (!ringBundlePromise) {
+    const ringUrl = new URL("/lib/render-ring.js", location.href).href;
+    ringBundlePromise = Promise.all([ctx.audioWorklet.addModule(ringUrl), import(ringUrl)])
+      .then(([, ring]) => ({ ring, ringUrl }))
+      .catch((err) => {
+        ringBundlePromise = null;
+        throw err;
+      });
+  }
+  return ringBundlePromise;
+}
+
+async function initInstrumentCatalog() {
+  const catalog = await bridge.plugins.list();
+  const { instruments, defaultId } = webInstrumentsFromCatalog(catalog, DEFAULT_WEB_INSTRUMENT_ID);
+  webInstrumentCatalog.clear();
+  for (const entry of instruments) {
+    webInstrumentCatalog.set(entry.id, entry);
+    const existsInChooser = Array.from(pluginSelect.options).some((opt) => opt.value === entry.id);
+    if (!existsInChooser) {
+      pluginSelect.appendChild(new Option(`${entry.id} (${entry.label})`, entry.id));
+    }
+  }
+  if (instruments.length > 0) {
+    instrumentSelect.replaceChildren(
+      ...instruments.map((entry) =>
+        new Option(
+          entry.license ? `${entry.label} (${entry.license})` : entry.label,
+          entry.id,
+          false,
+          entry.id === defaultId,
+        ),
+      ),
+    );
+    const selected = webInstrumentCatalog.get(defaultId) || instruments[0];
+    instrumentState.pluginId = selected.id;
+    instrumentState.entry = selected;
+    instrumentSelect.value = selected.id;
+    updateInstrumentChrome(selected);
+  }
+}
+
+async function resolveCatalogEntry(pluginId) {
+  if (!webInstrumentCatalog.has(pluginId)) {
+    await initInstrumentCatalog();
+  }
+  const entry = webInstrumentCatalog.get(pluginId);
+  if (!entry) throw new Error(`the server's catalog has no web instrument '${pluginId}'`);
+  return entry;
+}
+
+/** Loads and compiles the selected web instrument (`pluginId`), switching hosts cleanly if changed. */
+async function ensureInstrumentHost(pluginId = instrumentSelect.value || DEFAULT_WEB_INSTRUMENT_ID, preferredRole) {
   const node = await bridge.audio.ensureWorklet();
   const ctx = bridge.audio.context();
-  if (!self.crossOriginIsolated) throw new Error("Surge tracks need a cross-origin-isolated page (COOP/COEP)");
-  if (surge.host) return;
-  const info = (await bridge.plugins.list()).find((p) => p.id === SURGE_PLUGIN_ID);
-  if (!info) throw new Error(`the server's catalog has no ${SURGE_PLUGIN_ID}`);
-  const ringUrl = new URL("/lib/render-ring.js", location.href).href;
-  await ctx.audioWorklet.addModule(ringUrl);
-  const [ring, wasmModule] = await Promise.all([import(ringUrl), WebAssembly.compileStreaming(fetch(info.url))]);
-  surge.lib = new PresetLibrary({ manifestUrl: info.presetManifestUrl, cache: new IdbPresetCache() });
-  await surge.lib.load();
-  surgeRole.replaceChildren(new Option("any role", ""), ...surge.lib.roles().map(([r, n]) => new Option(`${r} (${n})`, r)));
-  surge.host = new WorkerInstrumentHost({
+  if (!self.crossOriginIsolated) {
+    throw new Error("Web instrument tracks need a cross-origin-isolated page (COOP/COEP)");
+  }
+  const entry = await resolveCatalogEntry(pluginId);
+  if (instrumentState.host && instrumentState.pluginId === entry.id) {
+    return entry;
+  }
+
+  const { ring, ringUrl } = await ensureRingBundle(ctx);
+  if (!compiledBundles.has(entry.id)) {
+    const bundlePromise = Promise.all([
+      WebAssembly.compileStreaming(fetch(entry.moduleUrl)),
+      loadPresetLibrary(entry.presetManifestUrl),
+    ])
+      .then(([wasmModule, lib]) => ({ entry, wasmModule, lib }))
+      .catch((err) => {
+        compiledBundles.delete(entry.id);
+        throw err;
+      });
+    compiledBundles.set(entry.id, bundlePromise);
+  }
+  const { wasmModule, lib } = await compiledBundles.get(entry.id);
+
+  if (instrumentState.host) {
+    const prev = instrumentState.host;
+    retiredHosts.add(prev);
+    prev.stop();
+    prev.dispose();
+  }
+
+  const keepRole = preferredRole !== undefined ? preferredRole : surgeRole.value || undefined;
+  instrumentState.pluginId = entry.id;
+  instrumentState.entry = entry;
+  instrumentState.lib = lib;
+  instrumentState.presetId = null;
+  instrumentState.presetBytes = null;
+  instrumentState.assets = [];
+  instrumentSelect.value = entry.id;
+  updateInstrumentChrome(entry);
+
+  fillRoleSelect(keepRole);
+  fillCategorySelect("");
+  fillPresetSelect();
+
+  instrumentState.host = new WorkerInstrumentHost({
     ring,
     ringUrl,
     port: node.port,
     workerUrl: new URL("/instrument-worker.js", location.href).href,
     slotUrl: new URL("/instrument-slot.js", location.href).href,
-    registerUrl: new URL(info.registerUrl, location.href).href,
-    id: info.instrumentId,
+    registerUrl: new URL(entry.registerUrl, location.href).href,
+    id: entry.instrumentId,
     wasmModule,
     sampleRate: ctx.sampleRate,
-    onFault: (m) => setSurgeStatus("instrument fault: " + m),
+    onFault: (m) => setInstrumentStatus("instrument fault: " + m),
+    onSourceInfo: (sourceInfo) => {
+      if (sourceInfo) liveSourceByPlugin.set(entry.id, sourceInfo);
+      if (instrumentState.pluginId === entry.id) {
+        updateLegalDisclosure(entry, sourceInfo);
+      }
+    },
+  });
+  return entry;
+}
+
+/** Creates a new server track playing the selected web instrument, with a role-matched default preset loaded. */
+async function createInstrumentTrack() {
+  const pluginId = instrumentSelect.value || DEFAULT_WEB_INSTRUMENT_ID;
+  const entry = await ensureInstrumentHost(pluginId);
+  const res = await bridge.tools.execute("generate_track", {
+    name: entry.label,
+    pluginId: entry.id,
+  });
+  renderState(res.detail);
+  await refreshRevisions();
+  const first =
+    instrumentState.lib &&
+    instrumentState.lib.pickDefault({
+      role: surgeRole.value || "pad",
+      category: surgeCategory.value || undefined,
+      query: surgeSearch.value || undefined,
+    });
+  await openInstrumentTrack({
+    id: res.result.trackId,
+    plugin_id: res.result.pluginId || entry.id,
+    preset_id: first ? first.id : null,
   });
 }
 
-/** createTrack({ loadSynth: true }): a new server track playing Surge XT, with a first preset loaded. */
-async function createSurgeTrack() {
-  await ensureSurgeHost();
-  const res = await bridge.tools.execute("generate_track", { name: "Surge XT", pluginId: SURGE_PLUGIN_ID });
-  renderState(res.detail);
-  await refreshRevisions();
-  const first = surge.lib.shuffle({ role: surgeRole.value || "pad" }) || surge.lib.list()[0];
-  await openSurgeTrack({ id: res.result.trackId, preset_id: first.id });
+/** Opens an existing web-instrument track in the card, loading its saved preset or a role-matched default. */
+async function openInstrumentTrack(tr) {
+  const pluginId = tr.plugin_id || instrumentSelect.value || DEFAULT_WEB_INSTRUMENT_ID;
+  await ensureInstrumentHost(pluginId);
+  instrumentState.trackId = tr.id;
+  instrumentState.presetId = null;
+  fillPresetSelect();
+  setInstrumentStatus(`track ${tr.id} open (${currentInstrumentLabel()})`);
+  if (!instrumentState.lib) return;
+  const savedExists = Boolean(tr.preset_id && instrumentState.lib.get(tr.preset_id));
+  const fallback = instrumentState.lib.pickDefault({
+    role: surgeRole.value || "pad",
+    category: surgeCategory.value || undefined,
+    query: surgeSearch.value || undefined,
+  });
+  const presetId = savedExists ? tr.preset_id : fallback && fallback.id;
+  if (presetId) await choosePreset(presetId);
 }
 
-/** Plays an existing Surge track in the card, with its saved preset (or a shuffled pad). */
-async function openSurgeTrack(tr) {
-  await ensureSurgeHost();
-  surge.trackId = tr.id;
-  surge.presetId = null;
-  fillPresetSelect();
-  const presetId = tr.preset_id && surge.lib.list().some((p) => p.id === tr.preset_id)
-    ? tr.preset_id
-    : (surge.lib.shuffle({ role: "pad" }) || surge.lib.list()[0]).id;
-  setSurgeStatus(`track ${tr.id} open`);
-  await choosePreset(presetId);
+/** Switches the active instrument from `#instrumentSelect`, updating any open track and picking a role-matched preset. */
+async function switchSelectedInstrument() {
+  const nextPluginId = instrumentSelect.value || DEFAULT_WEB_INSTRUMENT_ID;
+  const desiredRole = surgeRole.value || undefined;
+  const entry = await resolveCatalogEntry(nextPluginId);
+  updateInstrumentChrome(entry);
+
+  if (!instrumentState.trackId) {
+    instrumentState.pluginId = entry.id;
+    instrumentState.entry = entry;
+    if (entry.presetManifestUrl) {
+      instrumentState.lib = await loadPresetLibrary(entry.presetManifestUrl);
+      fillRoleSelect(desiredRole);
+      fillCategorySelect("");
+      fillPresetSelect();
+    }
+    return;
+  }
+
+  const chosen = await bridge.tools.execute(
+    "choose_plugin",
+    { trackId: instrumentState.trackId, pluginId: entry.id },
+    { mirror: false },
+  );
+  renderState(chosen.detail);
+  await refreshRevisions();
+
+  await ensureInstrumentHost(entry.id, desiredRole);
+  if (instrumentState.lib) {
+    const pick = instrumentState.lib.pickDefault({
+      role: surgeRole.value || desiredRole || "pad",
+      category: surgeCategory.value || undefined,
+      query: surgeSearch.value || undefined,
+    });
+    if (pick) await choosePreset(pick.id);
+  }
 }
 
 /** Records the choice on the server, fetches the preset (cache first) and crossfades to it on a new Worker. */
 async function choosePreset(presetId) {
-  if (!surge.host || !surge.trackId) return;
-  const generation = ++surge.generation;
+  if (!presetId || !instrumentState.host || !instrumentState.lib || !instrumentState.trackId) return;
+  const generation = ++instrumentState.generation;
   const t0 = performance.now();
   const [res, fetched] = await Promise.all([
-    bridge.tools.execute("choose_preset", { trackId: surge.trackId, presetId }),
-    surge.lib.fetchPreset(presetId),
+    bridge.tools.execute("choose_preset", { trackId: instrumentState.trackId, presetId }),
+    instrumentState.lib.fetchPreset(presetId),
   ]);
-  if (generation !== surge.generation) return; // a later choice won
-  const ready = await surge.host.loadPreset(fetched.preset, { assets: fetched.assets });
-  if (ready.superseded || generation !== surge.generation) return;
-  surge.presetId = presetId;
-  surge.presetBytes = fetched.preset;
-  surge.assets = fetched.assets;
+  if (generation !== instrumentState.generation) return; // a later choice won
+  const ready = await instrumentState.host.loadPreset(fetched.preset, { assets: fetched.assets });
+  if (ready.superseded || generation !== instrumentState.generation) return;
+  instrumentState.presetId = presetId;
+  instrumentState.presetBytes = fetched.preset;
+  instrumentState.assets = fetched.assets;
+  fillPresetSelect();
   surgePreset.value = presetId;
   renderState(res.detail);
   const ms = (performance.now() - t0).toFixed(0);
-  setSurgeStatus(`${fetched.entry.name} (${fetched.entry.category}) on track ${surge.trackId}: loaded in ${ms} ms`);
+  setInstrumentStatus(
+    `${fetched.entry.name} (${fetched.entry.category}) on track ${instrumentState.trackId}: loaded in ${ms} ms`,
+  );
 }
 
 /** 16-bit PCM stereo WAV. */
@@ -543,50 +848,90 @@ async function sha256Hex(buf) {
 }
 
 /** ❄ Freeze: renders a 2-bar phrase offline, uploads it as the track's stem and freezes the track with it. */
-async function freezeSurgeTrack() {
-  if (!surge.host || !surge.presetBytes) throw new Error("open a Surge track first");
+async function freezeInstrumentTrack() {
+  if (!instrumentState.host || !instrumentState.presetBytes) {
+    throw new Error("open a web instrument track first");
+  }
   const rate = bridge.audio.context().sampleRate;
   const beat = rate / 2; // 120 BPM
   const events = [];
   [60, 64, 67, 72, 67, 64, 60, 55].forEach((key, i) => {
     events.push([Math.round(i * beat), 0x90, key, 100], [Math.round((i + 0.9) * beat), 0x80, key, 0]);
   });
-  setSurgeStatus("freezing…");
-  const { left, right, renderMs } = await surge.host.freeze(surge.presetBytes, 4, events, { assets: surge.assets });
+  setInstrumentStatus("freezing…");
+  const { left, right, renderMs } = await instrumentState.host.freeze(instrumentState.presetBytes, 4, events, {
+    assets: instrumentState.assets,
+  });
   const wav = encodeWav16(left, right, rate);
   const sha = await sha256Hex(wav);
   await bridge.blobs.upload(sha, "wav", "stem", wav);
-  const res = await bridge.tools.execute("freeze_track", { trackId: surge.trackId, blobSha256: sha }, { mirror: false });
-  surge.host.stop();
+  const res = await bridge.tools.execute(
+    "freeze_track",
+    { trackId: instrumentState.trackId, blobSha256: sha },
+    { mirror: false },
+  );
+  instrumentState.host.stop();
   renderState(res.detail);
   await refreshRevisions();
   drawWaveform(await bridge.blobs.peaks(sha));
-  window.__lastSurgeFreeze = { trackId: surge.trackId, sha256: sha, bytes: wav.byteLength, renderMs };
-  setSurgeStatus(`❄ frozen: ${left.length} frames in ${renderMs.toFixed(0)} ms, stem ${sha.slice(0, 12)}… uploaded`);
+  const freezeReport = {
+    trackId: instrumentState.trackId,
+    pluginId: instrumentState.pluginId,
+    sha256: sha,
+    bytes: wav.byteLength,
+    renderMs,
+  };
+  window.__lastSurgeFreeze = freezeReport;
+  window.__lastInstrumentFreeze = freezeReport;
+  setInstrumentStatus(
+    `❄ frozen: ${left.length} frames in ${renderMs.toFixed(0)} ms, stem ${sha.slice(0, 12)}… uploaded`,
+  );
 }
 
-async function unfreezeSurgeTrack() {
-  if (!surge.trackId) return;
-  const res = await bridge.tools.execute("unfreeze_track", { trackId: surge.trackId }, { mirror: false });
+async function unfreezeInstrumentTrack() {
+  if (!instrumentState.trackId) return;
+  const res = await bridge.tools.execute(
+    "unfreeze_track",
+    { trackId: instrumentState.trackId },
+    { mirror: false },
+  );
   renderState(res.detail);
   await refreshRevisions();
-  if (surge.presetId) await choosePreset(surge.presetId);
+  if (instrumentState.presetId) await choosePreset(instrumentState.presetId);
 }
 
-surgeTrackBtn.addEventListener("click", surgeAction(createSurgeTrack));
-surgePreset.addEventListener("change", surgeAction(() => choosePreset(surgePreset.value)));
-surgeRole.addEventListener("change", () => surge.lib && fillPresetSelect());
+instrumentSelect.addEventListener("change", instrumentAction(switchSelectedInstrument));
+surgeTrackBtn.addEventListener("click", instrumentAction(createInstrumentTrack));
+surgePreset.addEventListener("change", instrumentAction(() => choosePreset(surgePreset.value)));
+surgeRole.addEventListener("change", () => {
+  if (!instrumentState.lib) return;
+  fillCategorySelect();
+  fillPresetSelect();
+});
+surgeCategory.addEventListener("change", () => instrumentState.lib && fillPresetSelect());
+surgeSearch.addEventListener("input", () => instrumentState.lib && fillPresetSelect());
 surgeShuffleBtn.addEventListener(
   "click",
-  surgeAction(async () => {
-    const pick = surge.lib && surge.lib.shuffle({ role: surgeRole.value || undefined, exclude: surge.presetId });
+  instrumentAction(async () => {
+    const pick =
+      instrumentState.lib &&
+      instrumentState.lib.shuffle({
+        role: surgeRole.value || undefined,
+        category: surgeCategory.value || undefined,
+        query: surgeSearch.value || undefined,
+        exclude: instrumentState.presetId,
+      });
     if (pick) await choosePreset(pick.id);
+    else setInstrumentStatus("no matching presets to shuffle");
   }),
 );
-surgeFreezeBtn.addEventListener("click", surgeAction(freezeSurgeTrack));
-surgeUnfreezeBtn.addEventListener("click", surgeAction(unfreezeSurgeTrack));
-surgeHoldBtn.addEventListener("mousedown", () => surge.host && surge.host.noteOn(60, 100));
-surgeHoldBtn.addEventListener("mouseup", () => surge.host && surge.host.noteOff(60));
-surgeHoldBtn.addEventListener("mouseleave", () => surge.host && surge.host.noteOff(60));
+surgeFreezeBtn.addEventListener("click", instrumentAction(freezeInstrumentTrack));
+surgeUnfreezeBtn.addEventListener("click", instrumentAction(unfreezeInstrumentTrack));
+surgeHoldBtn.addEventListener("mousedown", () => instrumentState.host && instrumentState.host.noteOn(60, 100));
+surgeHoldBtn.addEventListener("mouseup", () => instrumentState.host && instrumentState.host.noteOff(60));
+surgeHoldBtn.addEventListener("mouseleave", () => instrumentState.host && instrumentState.host.noteOff(60));
 
-refreshProjects().catch((err) => appendLog(`Init error: ${err.message}`));
+(async () => {
+  await initInstrumentCatalog().catch((err) => appendLog(`Catalog note: ${err.message}`));
+  await refreshProjects();
+})().catch((err) => appendLog(`Init error: ${err.message}`));
