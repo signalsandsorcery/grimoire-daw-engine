@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use cantrips::biquad::{Biquad, BiquadConfig, BiquadMode};
+use cantrips::resample::Resampler;
 use familiar_wasm_abi::{FAMILIAR_ABI_V1, FamiliarProcessor, GainProcessor, validate_and_process};
 use grimoire_core::CoreError;
 use grimoire_rpc::MethodModule;
@@ -14,7 +15,7 @@ use procession::{
     PPQ, Plan, Player as ProcPlayer, PlayerCaps, Region, RegionId, Sequencer, Source, TestMap,
     Timeline, Window,
 };
-use scriptorium_codec::{decode as decode_wav_aiff, qoa};
+use scriptorium_codec::decode_any_bytes;
 use serde_json::{Value, json};
 use summoner_web::{LoadResolution, Wam2Descriptor, WebPluginHost, WebPluginSource};
 
@@ -33,8 +34,76 @@ pub fn surge_xt_web_instrument() -> WebPluginSource {
     }
 }
 
-/// Most frames a host may freeze into a track: one minute at 48 kHz.
+/// Nominal 1-minute freeze ceiling at 48 kHz (scaled dynamically per session sample rate in [`StudioSession::max_frozen_frames`]).
 pub const MAX_FROZEN_FRAMES: usize = 48_000 * 60;
+
+/// Decodes WAV, RF64, BW64, AIFF, AIFC, QOA, or FLAC bytes into stereo `(left, right, source_sample_rate)`
+/// and resamples to `target_rate` via [`cantrips::resample::Resampler`] (compensating filter group delay)
+/// whenever the file's sample rate differs from `target_rate`.
+pub fn decode_and_resample_stereo(
+    bytes: &[u8],
+    target_rate: u32,
+) -> Result<(Vec<f32>, Vec<f32>, u32), String> {
+    let decoded = decode_any_bytes(bytes, 2).map_err(|e| format!("{e}"))?;
+    if decoded.frames == 0 || decoded.channels == 0 {
+        return Err("empty audio clip".into());
+    }
+    let src_rate = (decoded.sample_rate.round() as u32).clamp(4_000, 768_000);
+    let dst_rate = target_rate.clamp(4_000, 768_000);
+    let ch0_slice = decoded.channel(0);
+    let ch1_slice = if decoded.channels >= 2 {
+        decoded.channel(1)
+    } else {
+        ch0_slice
+    };
+    if src_rate == dst_rate {
+        return Ok((ch0_slice.to_vec(), ch1_slice.to_vec(), src_rate));
+    }
+
+    let mut resampler =
+        Resampler::new(2, src_rate, dst_rate).map_err(|e| format!("resample init: {e}"))?;
+    let lead_out = resampler.latency_frames().round() as usize;
+    let expected = ((ch0_slice.len() as u128 * u128::from(dst_rate) + u128::from(src_rate) / 2)
+        / u128::from(src_rate))
+    .max(1) as usize;
+    let total_target = expected + lead_out;
+    let mut out_l = vec![0.0f32; total_target + 64];
+    let mut out_r = vec![0.0f32; total_target + 64];
+
+    let mut in_pos = 0usize;
+    let mut out_pos = 0usize;
+    while in_pos < ch0_slice.len() && out_pos < out_l.len() {
+        let (cons, prod) = resampler.process(
+            &[&ch0_slice[in_pos..], &ch1_slice[in_pos..]],
+            &mut [&mut out_l[out_pos..], &mut out_r[out_pos..]],
+        );
+        if cons == 0 && prod == 0 {
+            break;
+        }
+        in_pos += cons;
+        out_pos += prod;
+    }
+    let zero_tail = [0.0f32; 1_088];
+    let mut flushes = 0usize;
+    while out_pos < total_target && flushes < 8 {
+        let (_, prod) = resampler.process(
+            &[&zero_tail, &zero_tail],
+            &mut [&mut out_l[out_pos..], &mut out_r[out_pos..]],
+        );
+        out_pos += prod;
+        flushes += 1;
+        if prod == 0 {
+            break;
+        }
+    }
+    let trim_start = lead_out.min(out_pos);
+    let end = (trim_start + expected).min(out_pos);
+    Ok((
+        out_l[trim_start..end].to_vec(),
+        out_r[trim_start..end].to_vec(),
+        src_rate,
+    ))
+}
 
 /// A track in the Studio-on-Web session.
 #[derive(Clone, Debug)]
@@ -47,6 +116,8 @@ pub struct WebTrack {
     pub tone_hz: f32,
     /// Linear track gain (`0.0..=2.0`).
     pub gain: f32,
+    /// Stereo balance pan (`-1.0` = full left, `0.0` = center, `+1.0` = full right).
+    pub pan: f32,
     /// Whether the track is muted.
     pub muted: bool,
     /// Whether the track is soloed.
@@ -62,14 +133,18 @@ pub struct WebTrack {
     pub preset_generation: u64,
     /// Whether the track is currently frozen.
     pub frozen: bool,
-    /// Frozen mono PCM buffer (played back when `frozen == true`).
+    /// Frozen left-channel PCM buffer (played back when `frozen == true`).
     pub frozen_audio: Vec<f32>,
+    /// Frozen right-channel PCM buffer (if empty while `frozen_audio` is non-empty, `frozen_audio` is duplicated).
+    pub frozen_audio_r: Vec<f32>,
     /// Playback cursor into `frozen_audio`.
     pub frozen_cursor: usize,
     /// Phase for live synthesis.
     pub phase: f32,
-    /// Optional decoded audio clip (`Scriptorium` QOA/WAV/AIFF) played by this track.
+    /// Optional decoded left-channel audio clip (`Scriptorium` WAV/RF64/BW64/AIFF/QOA/FLAC) played by this track.
     pub clip: Vec<f32>,
+    /// Optional decoded right-channel audio clip (if empty while `clip` is non-empty, `clip` is duplicated).
+    pub clip_r: Vec<f32>,
     /// Playback cursor into `clip`.
     pub clip_cursor: usize,
 }
@@ -171,11 +246,14 @@ impl StudioSession {
             },
         );
 
+        let rate = sample_rate.clamp(4_000, 768_000);
+        let max_rec = (rate as usize).saturating_mul(10);
         let default_track = WebTrack {
             id: 1,
             name: "Track 1".into(),
             tone_hz: 220.0,
             gain: 0.8,
+            pan: 0.0,
             muted: false,
             solo: false,
             plugin_id: "familiar:gain".into(),
@@ -184,14 +262,16 @@ impl StudioSession {
             preset_generation: 0,
             frozen: false,
             frozen_audio: Vec::new(),
+            frozen_audio_r: Vec::new(),
             frozen_cursor: 0,
             phase: 0.0,
             clip: Vec::new(),
+            clip_r: Vec::new(),
             clip_cursor: 0,
         };
 
         Self {
-            sample_rate: sample_rate.max(8_000),
+            sample_rate: rate,
             playing: false,
             tracks: vec![default_track],
             scenes: Vec::new(),
@@ -209,10 +289,24 @@ impl StudioSession {
             },
             midi_voices: Vec::with_capacity(16),
             record_armed: false,
-            recorded_pcm: Vec::with_capacity(MAX_RECORD_FRAMES),
+            recorded_pcm: Vec::with_capacity(max_rec),
             next_track_id: 2,
             next_scene_id: 1,
         }
+    }
+
+    /// Rate-scaled 60-second freeze frame cap for this session (`sample_rate * 60`).
+    pub fn max_frozen_frames(&self) -> usize {
+        (self.sample_rate as usize)
+            .saturating_mul(60)
+            .max(MAX_FROZEN_FRAMES)
+    }
+
+    /// Rate-scaled 10-second live recording frame cap for this session (`sample_rate * 10`).
+    pub fn max_record_frames(&self) -> usize {
+        (self.sample_rate as usize)
+            .saturating_mul(10)
+            .max(MAX_RECORD_FRAMES)
     }
 
     /// Generates and appends a new track with `name`, `tone_hz`, and `plugin_id`.
@@ -230,6 +324,7 @@ impl StudioSession {
             name: name.to_string(),
             tone_hz: tone_hz.clamp(20.0, 4_000.0),
             gain: 0.8,
+            pan: 0.0,
             muted: false,
             solo: false,
             host_rendered: self.is_web_instrument(&resolved),
@@ -238,33 +333,18 @@ impl StudioSession {
             preset_generation: 0,
             frozen: false,
             frozen_audio: Vec::new(),
+            frozen_audio_r: Vec::new(),
             frozen_cursor: 0,
             phase: 0.0,
             clip: Vec::new(),
+            clip_r: Vec::new(),
             clip_cursor: 0,
         });
         Ok(id)
     }
 
-    /// Decodes QOA/WAV/AIFF audio bytes via `Scriptorium` and attaches them to `track_id`.
-    pub fn load_clip_bytes(&mut self, track_id: u32, bytes: &[u8]) -> Result<usize, CoreError> {
-        let mono = if bytes.len() >= 4 && &bytes[0..4] == b"qoaf" {
-            let decoded = qoa::decode_qoa(bytes).map_err(|e| CoreError::Unsupported {
-                reason: format!("qoa decode failed: {e}"),
-            })?;
-            decoded.channels.into_iter().next().unwrap_or_default()
-        } else {
-            let sound = decode_wav_aiff(bytes, 1).map_err(|e| CoreError::Unsupported {
-                reason: format!("audio decode failed: {e}"),
-            })?;
-            sound.channel(0).to_vec()
-        };
-        if mono.is_empty() {
-            return Err(CoreError::Unsupported {
-                reason: "empty audio clip".into(),
-            });
-        }
-        let len = mono.len();
+    /// Sets stereo pan (`-1.0..=1.0`, `0.0` = center) on `track_id`.
+    pub fn set_track_pan(&mut self, track_id: u32, pan: f32) -> Result<(), CoreError> {
         let track = self
             .tracks
             .iter_mut()
@@ -272,7 +352,29 @@ impl StudioSession {
             .ok_or_else(|| CoreError::Unsupported {
                 reason: format!("unknown track {track_id}"),
             })?;
-        track.clip = mono;
+        if pan.is_finite() {
+            track.pan = pan.clamp(-1.0, 1.0);
+        }
+        Ok(())
+    }
+
+    /// Decodes WAV/RF64/BW64/AIFF/AIFC/QOA/FLAC audio bytes via `Scriptorium`, resamples automatically
+    /// to `self.sample_rate` via `Cantrips` if the clip rate differs, and attaches stereo channels to `track_id`.
+    pub fn load_clip_bytes(&mut self, track_id: u32, bytes: &[u8]) -> Result<usize, CoreError> {
+        let (clip_l, clip_r, _src_rate) = decode_and_resample_stereo(bytes, self.sample_rate)
+            .map_err(|e| CoreError::Unsupported {
+                reason: format!("audio decode failed: {e}"),
+            })?;
+        let len = clip_l.len();
+        let track = self
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track_id)
+            .ok_or_else(|| CoreError::Unsupported {
+                reason: format!("unknown track {track_id}"),
+            })?;
+        track.clip = clip_l;
+        track.clip_r = clip_r;
         track.clip_cursor = 0;
         Ok(len)
     }
@@ -320,15 +422,16 @@ impl StudioSession {
         }
     }
 
-    /// Freezes `track_id` with audio the host rendered (a web instrument's offline render), stored as the mono mix
-    /// of `left` and `right` like every frozen track. At most [`MAX_FROZEN_FRAMES`] frames are kept.
+    /// Freezes `track_id` with stereo audio the host rendered (a web instrument's offline render), keeping
+    /// both `left` and `right` channels up to [`StudioSession::max_frozen_frames`].
     pub fn freeze_track_pcm(
         &mut self,
         track_id: u32,
         left: &[f32],
         right: &[f32],
     ) -> Result<usize, CoreError> {
-        let n = left.len().min(right.len()).min(MAX_FROZEN_FRAMES);
+        let cap = self.max_frozen_frames();
+        let n = left.len().min(right.len()).min(cap);
         if n == 0 {
             return Err(CoreError::Unsupported {
                 reason: "no frames to freeze".into(),
@@ -341,14 +444,19 @@ impl StudioSession {
             .ok_or_else(|| CoreError::Unsupported {
                 reason: format!("unknown track {track_id}"),
             })?;
-        track.frozen_audio = left[..n]
-            .iter()
-            .zip(&right[..n])
-            .map(|(l, r)| {
-                let m = 0.5 * (l + r);
-                if m.is_finite() { m } else { 0.0 }
-            })
-            .collect();
+        let mut fl = Vec::with_capacity(n);
+        let mut fr = Vec::with_capacity(n);
+        for (&l, &r) in left[..n].iter().zip(&right[..n]) {
+            if l.is_finite() && r.is_finite() {
+                fl.push(l);
+                fr.push(r);
+            } else {
+                fl.push(0.0);
+                fr.push(0.0);
+            }
+        }
+        track.frozen_audio = fl;
+        track.frozen_audio_r = fr;
         track.frozen_cursor = 0;
         track.frozen = true;
         Ok(n)
@@ -402,6 +510,7 @@ impl StudioSession {
     /// Freezes `track_id` by rendering `frames` of its synth + `Cantrips` EQ + `Familiar` plugin.
     pub fn freeze_track(&mut self, track_id: u32, frames: usize) -> Result<usize, CoreError> {
         let rate = self.sample_rate;
+        let max_frozen = self.max_frozen_frames();
         let track = self
             .tracks
             .iter_mut()
@@ -417,7 +526,7 @@ impl StudioSession {
             });
         }
 
-        let n = frames.clamp(64, 48_000);
+        let n = frames.clamp(64, max_frozen.min((rate as usize).max(48_000)));
         let mut dry = vec![0.0f32; n];
         let step = track.tone_hz.clamp(20.0, 4_000.0) / rate as f32;
         let mut phase = 0.0f32;
@@ -426,11 +535,12 @@ impl StudioSession {
             phase = (phase + step).fract();
         }
 
+        let nyq_cap = (0.45 * f64::from(rate)).max(40.0);
         let mut eq = Biquad::new(
             f64::from(rate),
             BiquadConfig {
                 mode: BiquadMode::LowPass,
-                freq_hz: 6_000.0,
+                freq_hz: 6_000.0f64.min(nyq_cap),
                 q: core::f64::consts::FRAC_1_SQRT_2,
             },
         );
@@ -453,6 +563,7 @@ impl StudioSession {
         })?;
 
         track.frozen_audio = wet_l;
+        track.frozen_audio_r = wet_r;
         track.frozen_cursor = 0;
         track.frozen = true;
         Ok(n)
@@ -469,6 +580,7 @@ impl StudioSession {
             })?;
         track.frozen = false;
         track.frozen_audio.clear();
+        track.frozen_audio_r.clear();
         track.frozen_cursor = 0;
         Ok(track.plugin_id.clone())
     }
@@ -619,13 +731,15 @@ impl StudioSession {
         let id = self.next_track_id;
         self.next_track_id += 1;
         let clip = core::mem::take(&mut self.recorded_pcm);
-        self.recorded_pcm = Vec::with_capacity(MAX_RECORD_FRAMES);
+        let clip_r = clip.clone();
+        self.recorded_pcm = Vec::with_capacity(self.max_record_frames());
         self.record_armed = false;
         self.tracks.push(WebTrack {
             id,
             name: name.to_string(),
             tone_hz: 220.0,
             gain: 1.0,
+            pan: 0.0,
             muted: false,
             solo: false,
             plugin_id: "familiar:gain".into(),
@@ -634,17 +748,34 @@ impl StudioSession {
             preset_generation: 0,
             frozen: false,
             frozen_audio: Vec::new(),
+            frozen_audio_r: Vec::new(),
             frozen_cursor: 0,
             phase: 0.0,
             clip,
+            clip_r,
             clip_cursor: 0,
         });
         Ok((id, frames))
     }
 
-    /// Renders `frames` of summed active/frozen/clip tracks, `Procession` timeline gate, and MIDI voices.
+    /// Renders `frames` of summed active/frozen/clip tracks, `Procession` timeline gate, and MIDI voices into mono `out`.
     pub fn render_tracks(&mut self, out: &mut [f32]) {
-        out.fill(0.0);
+        let n = out.len();
+        let mut right = vec![0.0f32; n];
+        self.render_tracks_stereo(out, &mut right);
+        for (l, &r) in out.iter_mut().zip(right.iter()) {
+            *l = 0.5 * (*l + r);
+        }
+    }
+
+    /// Renders `min(out_l.len(), out_r.len())` stereo frames of summed active/frozen/clip tracks,
+    /// `Procession` timeline gate, and MIDI voices with zero heap allocation.
+    pub fn render_tracks_stereo(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+        let n = out_l.len().min(out_r.len());
+        let out_l = &mut out_l[..n];
+        let out_r = &mut out_r[..n];
+        out_l.fill(0.0);
+        out_r.fill(0.0);
         let rate = self.sample_rate as f32;
 
         // Render polyphonic MIDI voices even if timeline transport is stopped (live keyboard play)
@@ -652,8 +783,10 @@ impl StudioSession {
             let hz = 440.0 * 2.0f32.powf((f32::from(voice.key) - 69.0) / 12.0);
             let step = hz / rate;
             let amp = 0.25 * voice.velocity;
-            for s in out.iter_mut() {
-                *s += amp * (voice.phase * core::f32::consts::TAU).sin();
+            for i in 0..n {
+                let s = amp * (voice.phase * core::f32::consts::TAU).sin();
+                out_l[i] += s;
+                out_r[i] += s;
                 voice.phase = (voice.phase + step).fract();
             }
         }
@@ -665,15 +798,12 @@ impl StudioSession {
         if self.timeline.enabled {
             self.proc_events.clear();
             let proc_events = &mut self.proc_events;
-            self.proc_player.render(
-                self.timeline.frame_cursor,
-                out.len() as u32,
-                &mut |off, ev| {
+            self.proc_player
+                .render(self.timeline.frame_cursor, n as u32, &mut |off, ev| {
                     proc_events.push((off, ev.body));
-                },
-            );
+                });
             let mut ev_idx = 0usize;
-            for i in 0..out.len() {
+            for i in 0..n {
                 while ev_idx < self.proc_events.len() && self.proc_events[ev_idx].0 <= i as u32 {
                     match self.proc_events[ev_idx].1 {
                         ProcBody::RegionStart { .. } => self.timeline.region_active = true,
@@ -683,7 +813,7 @@ impl StudioSession {
                     ev_idx += 1;
                 }
             }
-            self.timeline.frame_cursor += out.len() as u64;
+            self.timeline.frame_cursor += n as u64;
             if !self.timeline.region_active {
                 return;
             }
@@ -696,24 +826,41 @@ impl StudioSession {
             if !enabled {
                 continue;
             }
+            let pan = track.pan.clamp(-1.0, 1.0);
+            // Balance pan law: unity (1.0, 1.0) at center 0.0, tapering opposite channel smoothly to 0.0 at extremes.
+            let pan_l = (1.0 - pan).min(1.0);
+            let pan_r = (1.0 + pan).min(1.0);
+
             if track.frozen && !track.frozen_audio.is_empty() {
                 let len = track.frozen_audio.len();
-                for s in out.iter_mut() {
-                    *s += track.frozen_audio[track.frozen_cursor % len];
+                let has_r = track.frozen_audio_r.len() == len;
+                for i in 0..n {
+                    let idx = track.frozen_cursor % len;
+                    let sl = track.frozen_audio[idx];
+                    let sr = if has_r { track.frozen_audio_r[idx] } else { sl };
+                    out_l[i] += sl * pan_l;
+                    out_r[i] += sr * pan_r;
                     track.frozen_cursor = (track.frozen_cursor + 1) % len;
                 }
             } else if !track.clip.is_empty() {
                 let len = track.clip.len();
+                let has_r = track.clip_r.len() == len;
                 let g = track.gain.clamp(0.0, 2.0);
-                for s in out.iter_mut() {
-                    *s += track.clip[track.clip_cursor % len] * g;
+                for i in 0..n {
+                    let idx = track.clip_cursor % len;
+                    let sl = track.clip[idx] * g;
+                    let sr = if has_r { track.clip_r[idx] * g } else { sl };
+                    out_l[i] += sl * pan_l;
+                    out_r[i] += sr * pan_r;
                     track.clip_cursor = (track.clip_cursor + 1) % len;
                 }
             } else if !track.host_rendered {
                 let step = track.tone_hz.clamp(20.0, 4_000.0) / rate;
                 let g = track.gain.clamp(0.0, 2.0);
-                for s in out.iter_mut() {
-                    *s += 0.35 * g * (track.phase * core::f32::consts::TAU).sin();
+                for i in 0..n {
+                    let s = 0.35 * g * (track.phase * core::f32::consts::TAU).sin();
+                    out_l[i] += s * pan_l;
+                    out_r[i] += s * pan_r;
                     track.phase = (track.phase + step).fract();
                 }
             }

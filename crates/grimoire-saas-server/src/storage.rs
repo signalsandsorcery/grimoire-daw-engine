@@ -10,7 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use cantrips::biquad::{Biquad, BiquadConfig, BiquadMode};
 use familiar_wasm_abi::{FAMILIAR_ABI_V1, FamiliarProcessor, GainProcessor, validate_and_process};
 use grimoire_web::WebEngine;
-use scriptorium_codec::{SampleFormat, decode as decode_wav_aiff, encode_wav, qoa};
+use grimoire_web::studio::decode_and_resample_stereo;
+use scriptorium_codec::{SampleFormat, decode_any_bytes, encode_wav, qoa};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1132,6 +1133,8 @@ impl SaasStorage {
 
         let clean_ext = match ext.trim().to_ascii_lowercase().as_str() {
             "wav" => "wav",
+            "aiff" | "aif" => "aiff",
+            "flac" => "flac",
             "qoa" => "qoa",
             _ => "bin",
         };
@@ -1281,7 +1284,7 @@ impl SaasStorage {
             }
         };
 
-        let rate = detail.project.sample_rate.max(8_000);
+        let rate = detail.project.sample_rate.clamp(4_000, 768_000);
         let mut eng = WebEngine::new(rate);
         eng.set_eq_freq(detail.mixer_graph.master_eq_hz);
         eng.set_delay_mix(detail.mixer_graph.master_delay_mix);
@@ -1290,35 +1293,42 @@ impl SaasStorage {
             st.tracks.clear();
             for tr in &detail.mixer_graph.tracks {
                 let mut clip = Vec::new();
+                let mut clip_r = Vec::new();
                 let mut frozen_audio = Vec::new();
+                let mut frozen_audio_r = Vec::new();
                 if tr.frozen
                     && let Some(sha) = &tr.frozen_blob_sha256
                     && let Ok(blob) = self.get_blob(sha, None)
-                    && let Ok(ch0) = decode_mono_audio(&blob.bytes)
+                    && let Ok((l, r, _)) = decode_and_resample_stereo(&blob.bytes, rate)
                 {
-                    frozen_audio = ch0;
+                    frozen_audio = l;
+                    frozen_audio_r = r;
                 }
                 let host_rendered = st.is_web_instrument(&tr.plugin_id);
                 if let Some(sha) = &tr.clip_blob_sha256
                     && let Ok(blob) = self.get_blob(sha, None)
-                    && let Ok(ch0) = decode_mono_audio(&blob.bytes)
+                    && let Ok((l, r, _)) = decode_and_resample_stereo(&blob.bytes, rate)
                 {
-                    clip = ch0;
+                    clip = l;
+                    clip_r = r;
                 }
                 st.tracks.push(grimoire_web::studio::WebTrack {
                     id: tr.id,
                     name: tr.name.clone(),
                     tone_hz: tr.tone_hz,
                     gain: tr.gain,
+                    pan: 0.0,
                     muted: tr.muted,
                     solo: tr.solo,
                     plugin_id: tr.plugin_id.clone(),
                     host_rendered,
                     frozen: tr.frozen && !frozen_audio.is_empty(),
                     frozen_audio,
+                    frozen_audio_r,
                     frozen_cursor: 0,
                     phase: 0.0,
                     clip,
+                    clip_r,
                     clip_cursor: 0,
                     preset_generation: u64::from(tr.preset_id.is_some()),
                     preset_id: tr.preset_id.clone(),
@@ -1617,7 +1627,8 @@ fn render_track_freeze_qoa(
     gain: f32,
     eq_hz: f32,
 ) -> Result<Vec<u8>, ApiError> {
-    let n = rate.max(8_000) as usize;
+    let rate = rate.clamp(4_000, 768_000);
+    let n = rate as usize;
     let mut dry = vec![0.0f32; n];
     let step = tone_hz.clamp(20.0, 4_000.0) / n as f32;
     let mut phase = 0.0f32;
@@ -1625,18 +1636,19 @@ fn render_track_freeze_qoa(
         *s = 0.35 * (phase * core::f32::consts::TAU).sin();
         phase = (phase + step).fract();
     }
+    let nyq_cap = (0.45 * f64::from(rate)).max(40.0);
     let mut eq = Biquad::new(
-        f64::from(rate.max(8_000)),
+        f64::from(rate),
         BiquadConfig {
             mode: BiquadMode::LowPass,
-            freq_hz: f64::from(eq_hz.clamp(40.0, 18_000.0)),
+            freq_hz: f64::from(eq_hz).clamp(40.0, nyq_cap),
             q: core::f64::consts::FRAC_1_SQRT_2,
         },
     );
     eq.process_block(&mut dry);
 
     let mut proc = GainProcessor::default();
-    proc.prepare(rate.max(8_000), n);
+    proc.prepare(rate, n);
     proc.set_param(0, gain.clamp(0.0, 2.0));
     let mut wet_l = vec![0.0f32; n];
     let mut wet_r = vec![0.0f32; n];
@@ -1649,21 +1661,8 @@ fn render_track_freeze_qoa(
     )
     .map_err(|e| ApiError::Internal(format!("freeze dsp: {e:?}")))?;
 
-    qoa::encode_qoa(&[&wet_l, &wet_r], rate.max(8_000))
+    qoa::encode_qoa(&[&wet_l, &wet_r], rate)
         .map_err(|e| ApiError::Internal(format!("freeze qoa encode: {e}")))
-}
-
-fn decode_mono_audio(bytes: &[u8]) -> Result<Vec<f32>, String> {
-    if bytes.len() >= 4 && &bytes[0..4] == b"qoaf" {
-        let dec = qoa::decode_qoa(bytes).map_err(|e| e.to_string())?;
-        return dec
-            .channels
-            .into_iter()
-            .next()
-            .ok_or_else(|| "empty qoa".to_owned());
-    }
-    let sound = decode_wav_aiff(bytes, 1).map_err(|e| e.to_string())?;
-    Ok(sound.channel(0).to_vec())
 }
 
 fn extract_audio_info_and_peaks(
@@ -1675,26 +1674,19 @@ fn extract_audio_info_and_peaks(
     Option<u64>,
     Option<Vec<PeakBucket>>,
 ) {
-    if ext == "qoa"
-        && let Ok(dec) = qoa::decode_qoa(bytes)
-        && let Some(ch0) = dec.channels.first()
+    if matches!(ext, "wav" | "aiff" | "flac" | "qoa")
+        && let Ok(dec) = decode_any_bytes(bytes, 2)
+        && dec.frames > 0
+        && dec.channels > 0
     {
-        let peaks = downsample_peaks(ch0, 128);
+        let rate = dec.sample_rate.round() as u32;
+        let peaks = downsample_peaks(dec.channel(0), 128);
         return (
-            Some(dec.header.sample_rate),
-            Some(dec.channels.len() as u16),
-            Some(ch0.len() as u64),
+            Some(rate),
+            Some(dec.channels as u16),
+            Some(dec.frames as u64),
             Some(peaks),
         );
-    }
-    if ext == "wav"
-        && let Ok(sound) = decode_wav_aiff(bytes, 2)
-    {
-        let rate = sound.header.format.sample_rate.round() as u32;
-        let ch = sound.header.format.channels;
-        let ch0 = sound.channel(0);
-        let peaks = downsample_peaks(ch0, 128);
-        return (Some(rate), Some(ch), Some(ch0.len() as u64), Some(peaks));
     }
     (None, None, None, None)
 }

@@ -31,7 +31,12 @@ use tapestry_store::{AppInfo, FilePath, OpenOptions, Store};
 use self::studio::{StudioRpcModule, StudioSession};
 
 const MAX_RENDER_FRAMES: usize = 4_096;
-const DELAY_MAX_SAMPLES: usize = 4_800;
+
+#[inline]
+fn delay_max_samples_for_rate(sample_rate: u32) -> usize {
+    // 100 ms delay line capacity scaled to sample_rate (4,800 samples at 48 kHz; 76,800 at 768 kHz).
+    ((sample_rate as usize) / 10).max(64)
+}
 
 /// Lock-free Studio parameters shared between control/RPC and the `Leyline` audio graph.
 #[derive(Debug)]
@@ -93,16 +98,16 @@ struct StudioNode {
 
 enum StudioState {
     BiquadEq {
-        eq: Biquad,
+        eq_l: Biquad,
+        eq_r: Biquad,
         last_freq: f64,
     },
     FamiliarGain {
         proc: GainProcessor,
-        scratch_in_r: Vec<f32>,
-        scratch_out_r: Vec<f32>,
     },
     DelaySend {
         delay: StereoDelay,
+        delay_samples: usize,
         last_mix: f32,
     },
     SafetyLimiter {
@@ -119,7 +124,7 @@ impl Node for StudioNode {
             StudioNodeKind::BiquadEq
             | StudioNodeKind::FamiliarGain
             | StudioNodeKind::DelaySend
-            | StudioNodeKind::SafetyLimiter => Ports::new(&[1], &[1]),
+            | StudioNodeKind::SafetyLimiter => Ports::new(&[2], &[2]),
         }
     }
 
@@ -130,96 +135,109 @@ impl Node for StudioNode {
     fn make_state(&self, env: &Env) -> StudioState {
         match self.kind {
             StudioNodeKind::BiquadEq => {
-                let freq_hz = self.params.eq_freq().clamp(40.0, 18_000.0);
+                let nyq_cap = (0.45 * f64::from(env.sample_rate)).max(40.0);
+                let freq_hz = self.params.eq_freq().clamp(40.0, nyq_cap);
+                let cfg = BiquadConfig {
+                    mode: BiquadMode::LowPass,
+                    freq_hz,
+                    q: core::f64::consts::FRAC_1_SQRT_2,
+                };
                 StudioState::BiquadEq {
-                    eq: Biquad::new(
-                        f64::from(env.sample_rate),
-                        BiquadConfig {
-                            mode: BiquadMode::LowPass,
-                            freq_hz,
-                            q: core::f64::consts::FRAC_1_SQRT_2,
-                        },
-                    ),
+                    eq_l: Biquad::new(f64::from(env.sample_rate), cfg),
+                    eq_r: Biquad::new(f64::from(env.sample_rate), cfg),
                     last_freq: freq_hz,
                 }
             }
             StudioNodeKind::FamiliarGain => {
                 let mut proc = GainProcessor::default();
                 proc.prepare(env.sample_rate, env.max_block as usize);
-                StudioState::FamiliarGain {
-                    proc,
-                    scratch_in_r: vec![0.0; env.max_block as usize],
-                    scratch_out_r: vec![0.0; env.max_block as usize],
-                }
+                StudioState::FamiliarGain { proc }
             }
             StudioNodeKind::DelaySend => {
                 let mix = self.params.delay_mix().clamp(0.0, 1.0);
+                let max_samples = delay_max_samples_for_rate(env.sample_rate);
+                let delay_samples = (max_samples / 2).max(1);
                 StudioState::DelaySend {
                     delay: StereoDelay::new(
-                        DELAY_MAX_SAMPLES,
+                        max_samples,
                         DelayConfig {
-                            delay_samples: DELAY_MAX_SAMPLES.min(2_400),
+                            delay_samples,
                             feedback: 0.3,
                             damping: 0.25,
                             mix,
                         },
                     ),
+                    delay_samples,
                     last_mix: mix,
                 }
             }
             StudioNodeKind::SafetyLimiter => StudioState::SafetyLimiter {
-                limiter: Limiter::new(env.sample_rate, 1, LimiterConfig::SAFETY).ok(),
+                limiter: Limiter::new(env.sample_rate, 2, LimiterConfig::SAFETY).ok(),
             },
         }
     }
 
     fn process(&self, state: &mut StudioState, cx: &mut Process<'_, ()>) {
         let frames = cx.frames();
+        let sample_rate = cx.env().sample_rate;
         match state {
-            StudioState::BiquadEq { eq, last_freq } => {
-                let freq = self.params.eq_freq().clamp(40.0, 18_000.0);
+            StudioState::BiquadEq {
+                eq_l,
+                eq_r,
+                last_freq,
+            } => {
+                let nyq_cap = (0.45 * f64::from(sample_rate)).max(40.0);
+                let freq = self.params.eq_freq().clamp(40.0, nyq_cap);
                 if (freq - *last_freq).abs() > 0.5 {
-                    eq.set_config(
-                        f64::from(cx.env().sample_rate),
-                        BiquadConfig {
-                            mode: BiquadMode::LowPass,
-                            freq_hz: freq,
-                            q: core::f64::consts::FRAC_1_SQRT_2,
-                        },
-                    );
+                    let cfg = BiquadConfig {
+                        mode: BiquadMode::LowPass,
+                        freq_hz: freq,
+                        q: core::f64::consts::FRAC_1_SQRT_2,
+                    };
+                    eq_l.set_config(f64::from(sample_rate), cfg);
+                    eq_r.set_config(f64::from(sample_rate), cfg);
                     *last_freq = freq;
                 }
                 let (inputs, mut outputs) = cx.split();
-                let in_ch = inputs.port(0).channel(0);
+                let in_port = inputs.port(0);
+                let (in_l, in_r) = (in_port.channel(0), in_port.channel(1));
                 let mut out_port = outputs.port(0);
-                let out_ch = out_port.channel(0);
-                out_ch[..frames].copy_from_slice(&in_ch[..frames]);
-                eq.process_block(&mut out_ch[..frames]);
+                let mut out_chs = out_port.iter_mut();
+                let (Some(out_l), Some(out_r)) = (out_chs.next(), out_chs.next()) else {
+                    return;
+                };
+                out_l[..frames].copy_from_slice(&in_l[..frames]);
+                out_r[..frames].copy_from_slice(&in_r[..frames]);
+                eq_l.process_block(&mut out_l[..frames]);
+                eq_r.process_block(&mut out_r[..frames]);
             }
-            StudioState::FamiliarGain {
-                proc,
-                scratch_in_r,
-                scratch_out_r,
-            } => {
+            StudioState::FamiliarGain { proc } => {
                 proc.set_param(0, self.params.effective_gain().clamp(0.0, 2.0) as f32);
                 let (inputs, mut outputs) = cx.split();
-                let in_ch = inputs.port(0).channel(0);
+                let in_port = inputs.port(0);
+                let (in_l, in_r) = (in_port.channel(0), in_port.channel(1));
                 let mut out_port = outputs.port(0);
-                let out_ch = out_port.channel(0);
-                scratch_in_r[..frames].copy_from_slice(&in_ch[..frames]);
+                let mut out_chs = out_port.iter_mut();
+                let (Some(out_l), Some(out_r)) = (out_chs.next(), out_chs.next()) else {
+                    return;
+                };
                 let _ = validate_and_process(
                     proc,
                     FAMILIAR_ABI_V1,
-                    &[&in_ch[..frames], &scratch_in_r[..frames]],
-                    &mut [&mut out_ch[..frames], &mut scratch_out_r[..frames]],
+                    &[&in_l[..frames], &in_r[..frames]],
+                    &mut [&mut out_l[..frames], &mut out_r[..frames]],
                     frames,
                 );
             }
-            StudioState::DelaySend { delay, last_mix } => {
+            StudioState::DelaySend {
+                delay,
+                delay_samples,
+                last_mix,
+            } => {
                 let mix = self.params.delay_mix().clamp(0.0, 1.0);
                 if (mix - *last_mix).abs() > 0.001 {
                     delay.set_config(DelayConfig {
-                        delay_samples: DELAY_MAX_SAMPLES.min(2_400),
+                        delay_samples: *delay_samples,
                         feedback: 0.3,
                         damping: 0.25,
                         mix,
@@ -227,22 +245,32 @@ impl Node for StudioNode {
                     *last_mix = mix;
                 }
                 let (inputs, mut outputs) = cx.split();
-                let in_ch = inputs.port(0).channel(0);
+                let in_port = inputs.port(0);
+                let (in_l, in_r) = (in_port.channel(0), in_port.channel(1));
                 let mut out_port = outputs.port(0);
-                let out_ch = out_port.channel(0);
+                let mut out_chs = out_port.iter_mut();
+                let (Some(out_l), Some(out_r)) = (out_chs.next(), out_chs.next()) else {
+                    return;
+                };
                 for i in 0..frames {
-                    let (ol, _) = delay.process_sample(in_ch[i], in_ch[i]);
-                    out_ch[i] = ol;
+                    let (ol, or) = delay.process_sample(in_l[i], in_r[i]);
+                    out_l[i] = ol;
+                    out_r[i] = or;
                 }
             }
             StudioState::SafetyLimiter { limiter } => {
                 let (inputs, mut outputs) = cx.split();
-                let in_ch = inputs.port(0).channel(0);
+                let in_port = inputs.port(0);
+                let (in_l, in_r) = (in_port.channel(0), in_port.channel(1));
                 let mut out_port = outputs.port(0);
-                let out_ch = out_port.channel(0);
-                out_ch[..frames].copy_from_slice(&in_ch[..frames]);
+                let mut out_chs = out_port.iter_mut();
+                let (Some(out_l), Some(out_r)) = (out_chs.next(), out_chs.next()) else {
+                    return;
+                };
+                out_l[..frames].copy_from_slice(&in_l[..frames]);
+                out_r[..frames].copy_from_slice(&in_r[..frames]);
                 if let Some(lim) = limiter {
-                    let _ = lim.process(&mut [&mut out_ch[..frames]]);
+                    let _ = lim.process(&mut [&mut out_l[..frames], &mut out_r[..frames]]);
                 }
             }
         }
@@ -259,23 +287,26 @@ pub struct WebEngine {
     params: Arc<StudioParams>,
     web_host: WebPluginHost,
     store: Store<OpfsSlabIo>,
-    dry_in: Vec<f32>,
+    dry_in_l: Vec<f32>,
+    dry_in_r: Vec<f32>,
+    wet_out_l: Vec<f32>,
+    wet_out_r: Vec<f32>,
     out_buf: Vec<f32>,
+    sample_rate: u32,
     rpc_out: Vec<u8>,
     frame_cursor: u64,
     last_peak: f32,
 }
 
 impl WebEngine {
-    /// Creates a new Studio-on-Web [`WebEngine`] at `sample_rate`.
+    /// Creates a new Studio-on-Web [`WebEngine`] at `sample_rate` (`4,000..=768,000` Hz).
     pub fn new(sample_rate: u32) -> Self {
-        let rate = sample_rate.max(8_000);
+        let rate = sample_rate.clamp(4_000, 768_000);
         let pool = OpfsSlabPool::new();
-        let store = Store::create(
-            pool.io(),
-            OpenOptions::read_write(AppInfo::new("grimoire-web", "0.1.0")),
-        )
-        .expect("in-memory OPFS slab store creates cleanly");
+        let mut opts = OpenOptions::read_write(AppInfo::new("grimoire-web", "0.1.0"));
+        opts.volume_policy.allow_opfs_slab = true;
+        let store =
+            Store::create(pool.io(), opts).expect("in-memory OPFS slab store creates cleanly");
         let initial_rev = store.manifest().generation();
 
         let mut core = GrimoireCore::new(NullPluginHost, rate);
@@ -297,6 +328,8 @@ impl WebEngine {
         lcfg.max_connections = 16;
         lcfg.max_fading_nodes = 16;
         lcfg.max_fading_connections = 16;
+        lcfg.input_channels = 2;
+        lcfg.output_channels = 2;
         let (mut graph_control, graph_audio) =
             leyline::new::<StudioNode>(lcfg).expect("valid Studio leyline config");
 
@@ -367,12 +400,21 @@ impl WebEngine {
             params,
             web_host,
             store,
-            dry_in: vec![0.0; MAX_RENDER_FRAMES],
+            dry_in_l: vec![0.0; MAX_RENDER_FRAMES],
+            dry_in_r: vec![0.0; MAX_RENDER_FRAMES],
+            wet_out_l: vec![0.0; MAX_RENDER_FRAMES],
+            wet_out_r: vec![0.0; MAX_RENDER_FRAMES],
             out_buf: vec![0.0; MAX_RENDER_FRAMES * 2],
+            sample_rate: rate,
             rpc_out: Vec::new(),
             frame_cursor: 0,
             last_peak: 0.0,
         }
+    }
+
+    /// Active sample rate in Hz (`4,000..=768,000`).
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
     }
 
     /// Starts deterministic playback at `tone_hz`.
@@ -438,11 +480,17 @@ impl WebEngine {
         self.params.track_muted.store(muted, Ordering::Relaxed);
     }
 
-    /// Sets `Cantrips` `Biquad` low-pass cutoff frequency in Hz (`40.0..=18000.0`).
+    /// Sets `Cantrips` `Biquad` low-pass cutoff frequency in Hz (`40.0..=0.45 * sample_rate`).
     pub fn set_eq_freq(&self, freq_hz: f32) {
+        let nyq_cap = (0.45 * self.sample_rate as f32).max(40.0);
+        let clamped = if freq_hz.is_finite() {
+            freq_hz.clamp(40.0, nyq_cap)
+        } else {
+            6_000.0f32.min(nyq_cap)
+        };
         self.params
             .eq_freq_bits
-            .store(freq_hz.clamp(40.0, 18_000.0).to_bits(), Ordering::Relaxed);
+            .store(clamped.to_bits(), Ordering::Relaxed);
     }
 
     /// Sets `Cantrips` `StereoDelay` wet/dry mix (`0.0..=1.0`).
@@ -513,22 +561,45 @@ impl WebEngine {
         let n = frames.min(MAX_RENDER_FRAMES);
         self.studio
             .borrow_mut()
-            .render_tracks(&mut self.dry_in[..n]);
-        let (mono, sil) = self.out_buf.split_at_mut(MAX_RENDER_FRAMES);
-        let mut outs = [&mut mono[..n], &mut sil[..n]];
-        self.graph_audio
-            .process(Io::new(n, &[&self.dry_in[..n]], &mut outs));
+            .render_tracks_stereo(&mut self.dry_in_l[..n], &mut self.dry_in_r[..n]);
+        let mut outs = [&mut self.wet_out_l[..n], &mut self.wet_out_r[..n]];
+        self.graph_audio.process(Io::new(
+            n,
+            &[&self.dry_in_l[..n], &self.dry_in_r[..n]],
+            &mut outs,
+        ));
 
         let mut peak = 0.0f32;
-        for i in (0..n).rev() {
-            let s = self.out_buf[i];
-            peak = peak.max(s.abs());
-            self.out_buf[i * 2] = s;
-            self.out_buf[i * 2 + 1] = s;
+        for i in 0..n {
+            let l = self.wet_out_l[i];
+            let r = self.wet_out_r[i];
+            peak = peak.max(l.abs()).max(r.abs());
+            self.out_buf[i * 2] = l;
+            self.out_buf[i * 2 + 1] = r;
         }
         self.frame_cursor += n as u64;
         self.last_peak = peak;
         n
+    }
+
+    /// Renders arbitrarily large blocks (`out_interleaved.len() / 2` stereo frames, even exceeding `4,096`)
+    /// by slicing into zero-allocation `MAX_RENDER_FRAMES` sub-blocks. Returns total stereo frames written.
+    pub fn render_into(&mut self, out_interleaved: &mut [f32]) -> usize {
+        let total_frames = out_interleaved.len() / 2;
+        let mut done = 0usize;
+        let mut max_peak = 0.0f32;
+        while done < total_frames {
+            let chunk = (total_frames - done).min(MAX_RENDER_FRAMES);
+            let n = self.render(chunk);
+            max_peak = max_peak.max(self.last_peak);
+            out_interleaved[done * 2..(done + n) * 2].copy_from_slice(&self.out_buf[..n * 2]);
+            done += n;
+            if n == 0 {
+                break;
+            }
+        }
+        self.last_peak = max_peak;
+        done
     }
 
     /// Dispatches one JSON-RPC 2.0 request line and returns the JSON response bytes.

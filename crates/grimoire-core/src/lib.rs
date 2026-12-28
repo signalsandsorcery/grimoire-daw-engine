@@ -39,6 +39,8 @@ pub enum PluginFormat {
     Auv3,
     /// Android Audio Plugin.
     Aap,
+    /// Open MIT CLAP (CLever Audio Plug-in).
+    Clap,
 }
 
 /// Plugin load descriptor.
@@ -345,9 +347,9 @@ pub struct GrimoireCore<H: PluginHost> {
 }
 
 impl<H: PluginHost> GrimoireCore<H> {
-    /// Creates a new `GrimoireCore`.
+    /// Creates a new `GrimoireCore` at `sample_rate` (clamped to `4,000..=768,000` Hz).
     pub fn new(plugins: H, sample_rate: u32) -> Self {
-        let rate = sample_rate.max(8_000);
+        let rate = sample_rate.clamp(4_000, 768_000);
         let tempo_map = TempoMap::new(
             rate,
             &[TempoChange::new(0, 120_000)],
@@ -409,6 +411,11 @@ impl<H: PluginHost> GrimoireCore<H> {
     /// Current project revision.
     pub fn project_revision(&self) -> u64 {
         self.project_revision
+    }
+
+    /// Current sample rate in Hz (`4,000..=768,000`).
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
     }
 
     /// Current tempo map.
@@ -707,6 +714,14 @@ impl<H: PluginHost> GrimoireCore<H> {
             };
             self.rendered_frames += 1;
         }
+    }
+
+    /// Renders `min(left.len(), right.len())` frames of deterministic stereo PCM into `left` and `right`
+    /// (applying scheduled activations at exact frames).
+    pub fn render_stereo_block(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let n = left.len().min(right.len());
+        self.render_block(&mut left[..n]);
+        right[..n].copy_from_slice(&left[..n]);
     }
 }
 

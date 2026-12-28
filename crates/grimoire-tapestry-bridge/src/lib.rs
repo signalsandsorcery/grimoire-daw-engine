@@ -86,7 +86,9 @@ mod tests {
     use tapestry_store::{AppInfo, OpenOptions};
 
     fn rw() -> OpenOptions {
-        OpenOptions::read_write(AppInfo::new("grimoire-web", "0.1.0"))
+        let mut opts = OpenOptions::read_write(AppInfo::new("grimoire-web", "0.1.0"));
+        opts.volume_policy.allow_opfs_slab = true;
+        opts
     }
 
     fn fp(s: &str) -> FilePath {
