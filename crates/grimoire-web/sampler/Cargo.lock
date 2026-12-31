@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "cantrips"
-version = "0.6.0"
+version = "0.8.0"
 dependencies = [
  "libm",
 ]
@@ -81,6 +81,13 @@ dependencies = [
 [[package]]
 name = "scriptorium-codec"
 version = "0.3.0"
+dependencies = [
+ "scriptorium-flac",
+]
+
+[[package]]
+name = "scriptorium-flac"
+version = "0.3.1"
 
 [[package]]
 name = "serde"
