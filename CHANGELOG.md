@@ -2,6 +2,20 @@
 
 Changes to `grimoire-core`, the crate published from this repository. It is before 1.0: a minor release may change the public API.
 
+## Unreleased
+
+### Added
+
+- `GrimoireCore::render_stereo_block` fills a left and a right buffer. Both get the same signal.
+- `GrimoireCore::sample_rate`.
+- `PluginFormat::Clap`.
+
+### Changed
+
+- The sample rate is held between 4,000 and 768,000 Hz. It was at least 8,000, without an upper limit.
+- `tx_status` knows the last 1,024 commits that have ended. Before, every one was kept, so memory grew for as long as a
+  program ran. An older one gives `None`.
+
 ## 0.2.0 (2026-12-24)
 
 ### Added
