@@ -15,3 +15,6 @@ target/
 .DS_Store
 .idea/
 .vscode/
+
+# grimoire-saas-server's projects and sounds
+.grimoire-saas-data/

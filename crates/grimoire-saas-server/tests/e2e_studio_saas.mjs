@@ -1,5 +1,7 @@
-// Run from a folder where `npm install playwright` was done, after `cargo build -p grimoire-saas-server`. SAAS_SERVER_BIN
-// names another server; PLAYWRIGHT_MODULE names a Playwright that is installed somewhere else (its index.mjs).
+// Before it, in this repository:
+//   cargo build -p grimoire-saas-server
+//   cargo build --release --target wasm32-unknown-unknown -p grimoire-web -p familiar-gain-wasm
+// Run it from a folder where `npm install playwright` was done. SAAS_SERVER_BIN names another server; PLAYWRIGHT_MODULE names a Playwright that is installed somewhere else (its index.mjs).
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -61,6 +63,7 @@ try {
   await page1.click("#createProjectBtn");
   await page1.waitForFunction(
     () => document.getElementById("log").textContent.includes("Created project 'Studio SaaS E2E Song'"),
+    undefined,
     { timeout: 10000 }
   );
   createdProjectId = await page1.evaluate(() => window.studioHostBridge.getActiveProject());
@@ -68,51 +71,59 @@ try {
   await page1.click("#genTrackBtn");
   await page1.waitForFunction(
     () => document.querySelectorAll("#trackList .track-row").length >= 2,
+    undefined,
     { timeout: 10000 }
   );
 
   await page1.click("#createSceneBtn");
   await page1.waitForFunction(
     () => document.querySelectorAll("#sceneList button").length >= 1,
+    undefined,
     { timeout: 10000 }
   );
   await page1.click("#sceneList button");
   await page1.waitForFunction(
     () => document.getElementById("log").textContent.includes("Launched scene"),
+    undefined,
     { timeout: 10000 }
   );
 
   await page1.click('[data-freeze-track-id="1"]');
   await page1.waitForFunction(
     () => document.getElementById("log").textContent.includes("Froze track 1"),
+    undefined,
     { timeout: 10000 }
   );
   await page1.click('[data-freeze-track-id="1"]');
   await page1.waitForFunction(
     () => document.getElementById("log").textContent.includes("Unfroze track 1"),
+    undefined,
     { timeout: 10000 }
   );
 
   await page1.click("#playBtn");
-  await page1.waitForFunction(() => document.getElementById("peakMeter").value > 0.05, { timeout: 10000 });
+  await page1.waitForFunction(() => document.getElementById("peakMeter").value > 0.05, undefined, { timeout: 10000 });
   const peak1 = await page1.evaluate(() => document.getElementById("peakMeter").value);
   console.log("Phase A live AudioWorklet peak:", peak1);
 
   await page1.click("#loadPluginWasmBtn");
   await page1.waitForFunction(
     () => document.getElementById("log").textContent.includes("ABI=0x46414d01"),
+    undefined,
     { timeout: 10000 }
   );
 
   await page1.click("#saveProjectBtn");
   await page1.waitForFunction(
     () => document.getElementById("log").textContent.includes("Committed Gen"),
+    undefined,
     { timeout: 10000 }
   );
 
   await page1.click("#exportWavBtn");
   await page1.waitForFunction(
     () => document.getElementById("log").textContent.includes("Exported WAV"),
+    undefined,
     { timeout: 10000 }
   );
   const exp = await page1.evaluate(() => window.__lastExport);
@@ -150,26 +161,29 @@ try {
   await page2.goto(baseUrl, { waitUntil: "networkidle" });
   await page2.waitForFunction(
     () => Array.from(document.getElementById("projectSelect").options).some((o) => o.textContent.includes("Studio SaaS E2E Song")),
+    undefined,
     { timeout: 10000 }
   );
   await page2.selectOption("#projectSelect", createdProjectId);
   await page2.waitForFunction(
     () => document.querySelectorAll("#trackList .track-row").length >= 2 && document.querySelectorAll("#sceneList button").length >= 1,
+    undefined,
     { timeout: 10000 }
   );
 
   await page2.click("#playBtn");
-  await page2.waitForFunction(() => document.getElementById("peakMeter").value > 0.05, { timeout: 10000 });
+  await page2.waitForFunction(() => document.getElementById("peakMeter").value > 0.05, undefined, { timeout: 10000 });
   const peak2 = await page2.evaluate(() => document.getElementById("peakMeter").value);
   console.log("Phase B post-restart AudioWorklet peak:", peak2);
   await page2.click("#stopBtn");
 
-  // Switch persona to user_local_guest -> Steve's project must be hidden & direct fetch returns 403
+  // Switch persona to user_local_guest -> the developer's project must be hidden & direct fetch returns 403
   await page2.selectOption("#personaSelect", "user_local_guest");
   await page2.waitForFunction(
     () =>
       document.getElementById("authBadge").textContent.includes("user_local_guest") &&
       document.getElementById("log").textContent.includes("Switched user persona to user_local_guest"),
+    undefined,
     { timeout: 10000 }
   );
   const guestVisible = await page2.evaluate((pid) => {
@@ -182,7 +196,7 @@ try {
     const r = await fetch(`/api/v1/projects/${encodeURIComponent(pid)}`);
     return r.status;
   }, createdProjectId);
-  if (aclStatus !== 403) throw new Error(`Expected 403 for guest on Steve project, got ${aclStatus}`);
+  if (aclStatus !== 403) throw new Error(`Expected 403 for guest on the developer's project, got ${aclStatus}`);
   console.log("Phase B cross-tenant 403 isolation verified");
 
   await browser2.close();

@@ -179,12 +179,7 @@ fn main() {
         .join("release");
     let wasm_path = release_dir.join("grimoire_web.wasm");
     let plugin_wasm_path = release_dir.join("familiar_gain_wasm.wasm");
-    let glyphwork_path = workspace_root
-        .parent()
-        .unwrap_or(workspace_root)
-        .join("glyphwork-audio-ui")
-        .join("dist")
-        .join("index.js");
+    let glyphwork_path = web_dir.join("glyphwork.js");
 
     // Aethergate's render-ring module from the sibling checkout (or AETHERGATE_RING_JS); web instrument builds
     // from GRIMOIRE_WEB_INSTRUMENTS (served at /plugins/) and presets from GRIMOIRE_WEB_PRESETS (at /patches/).

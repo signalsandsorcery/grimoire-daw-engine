@@ -65,15 +65,7 @@ or `AETHERGATE_RING_JS`).
 
 3. Point the server at them: `GRIMOIRE_WEB_INSTRUMENTS=<bundle>/plugins` and `GRIMOIRE_WEB_PRESETS=<bundle>/patches`.
 
-4. Build the Glyphwork UI kit, checked out beside this repository (the server serves its `dist/index.js` as
-   `/glyphwork.js`; without it the page does not start):
-
-   ```sh
-   cd ../glyphwork-audio-ui
-   npx -y -p typescript@5 tsc -p . --outDir dist --noEmit false --declaration false
-   ```
-
-5. Serve, with the Aethergate checkout beside this repository (or `AETHERGATE_RING_JS` pointing at its
+4. Serve, with the Aethergate checkout beside this repository (or `AETHERGATE_RING_JS` pointing at its
    `crates/aethergate-web/js/render-ring.js`). Set `GRIMOIRE_WEB_LOG=1` to print each request and its status:
 
    ```sh
@@ -85,7 +77,7 @@ or `AETHERGATE_RING_JS`).
    It serves `/plugins/<file>` from `GRIMOIRE_WEB_INSTRUMENTS`, `/patches/<path>` from `GRIMOIRE_WEB_PRESETS` and
    `/lib/render-ring.js` from Aethergate.
 
-6. Open `http://localhost:8787/` in Chrome or Firefox. A page from another machine is not cross-origin-isolated over
+5. Open `http://localhost:8787/` in Chrome or Firefox. A page from another machine is not cross-origin-isolated over
    plain http, so when the server runs on a remote machine, tunnel the port and open it as `localhost` on your own
    machine:
 

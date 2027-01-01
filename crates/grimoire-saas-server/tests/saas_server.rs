@@ -197,7 +197,7 @@ fn tapestry_atomic_commits_409_conflict_and_revision_restore() {
         addr,
         "POST",
         "/api/v1/projects",
-        "user_local_steve",
+        "user_local_dev",
         Some(json!({ "title": "Gen Test" })),
     );
     assert_eq!(st, 201);
@@ -211,7 +211,7 @@ fn tapestry_atomic_commits_409_conflict_and_revision_restore() {
         addr,
         "POST",
         &format!("/api/v1/projects/{pid}/commits"),
-        "user_local_steve",
+        "user_local_dev",
         Some(json!({
             "expected_generation": gen_a,
             "project": proj_b,
@@ -229,7 +229,7 @@ fn tapestry_atomic_commits_409_conflict_and_revision_restore() {
         addr,
         "POST",
         &format!("/api/v1/projects/{pid}/commits"),
-        "user_local_steve",
+        "user_local_dev",
         Some(json!({
             "expected_generation": gen_b,
             "project": proj_c,
@@ -245,7 +245,7 @@ fn tapestry_atomic_commits_409_conflict_and_revision_restore() {
         addr,
         "POST",
         &format!("/api/v1/projects/{pid}/commits"),
-        "user_local_steve",
+        "user_local_dev",
         Some(json!({
             "expected_generation": gen_a,
             "summary": "Stale write"
@@ -259,7 +259,7 @@ fn tapestry_atomic_commits_409_conflict_and_revision_restore() {
         addr,
         "POST",
         &format!("/api/v1/projects/{pid}/revisions/{gen_b}/restore"),
-        "user_local_steve",
+        "user_local_dev",
         None,
     );
     assert_eq!(st, 200);
@@ -290,7 +290,7 @@ fn server_crash_and_restart_persists_users_projects_and_blobs() {
             addr,
             "POST",
             "/api/v1/projects",
-            "user_local_steve",
+            "user_local_dev",
             Some(json!({ "title": "Persisted Project" })),
         );
         assert_eq!(st, 201);
@@ -300,7 +300,7 @@ fn server_crash_and_restart_persists_users_projects_and_blobs() {
             addr,
             "PUT",
             &format!("/api/v1/blobs/{blob_sha}?ext=wav&kind=stem"),
-            &[("x-dev-user-id", "user_local_steve")],
+            &[("x-dev-user-id", "user_local_dev")],
             &wav_bytes,
         );
         assert_eq!(st, 200);
@@ -309,7 +309,7 @@ fn server_crash_and_restart_persists_users_projects_and_blobs() {
             addr,
             "POST",
             &format!("/api/v1/projects/{pid}/tools/execute"),
-            "user_local_steve",
+            "user_local_dev",
             Some(
                 json!({ "method": "generate_track", "params": { "name": "Bass", "toneHz": 110.0 } }),
             ),
@@ -322,7 +322,7 @@ fn server_crash_and_restart_persists_users_projects_and_blobs() {
     let srv2 = RunningServer::start_local("127.0.0.1:0", &dir.path).unwrap();
     let addr2 = srv2.addr();
 
-    let (st, list) = json_req(addr2, "GET", "/api/v1/projects", "user_local_steve", None);
+    let (st, list) = json_req(addr2, "GET", "/api/v1/projects", "user_local_dev", None);
     assert_eq!(st, 200);
     assert_eq!(list["projects"].as_array().unwrap().len(), 1);
     assert_eq!(list["projects"][0]["title"], "Persisted Project");
@@ -335,7 +335,7 @@ fn server_crash_and_restart_persists_users_projects_and_blobs() {
         addr2,
         "GET",
         &format!("/api/v1/projects/{pid}"),
-        "user_local_steve",
+        "user_local_dev",
         None,
     );
     assert_eq!(st, 200);
@@ -345,7 +345,7 @@ fn server_crash_and_restart_persists_users_projects_and_blobs() {
         addr2,
         "GET",
         &format!("/api/v1/blobs/{blob_sha}"),
-        &[("x-dev-user-id", "user_local_steve")],
+        &[("x-dev-user-id", "user_local_dev")],
         &[],
     );
     assert_eq!(st, 200);
@@ -370,7 +370,7 @@ fn cas_blob_sha256_verification_dedup_range_206_and_peaks() {
         addr,
         "PUT",
         &format!("/api/v1/blobs/{bad_sha}?ext=qoa"),
-        &[("x-dev-user-id", "user_local_steve")],
+        &[("x-dev-user-id", "user_local_dev")],
         &qoa_bytes,
     );
     assert_eq!(st, 400);
@@ -380,7 +380,7 @@ fn cas_blob_sha256_verification_dedup_range_206_and_peaks() {
         addr,
         "PUT",
         &format!("/api/v1/blobs/{good_sha}?ext=qoa&kind=stem"),
-        &[("x-dev-user-id", "user_local_steve")],
+        &[("x-dev-user-id", "user_local_dev")],
         &qoa_bytes,
     );
     assert_eq!(st, 200);
@@ -390,7 +390,7 @@ fn cas_blob_sha256_verification_dedup_range_206_and_peaks() {
         addr,
         "HEAD",
         &format!("/api/v1/blobs/{good_sha}"),
-        &[("x-dev-user-id", "user_local_steve")],
+        &[("x-dev-user-id", "user_local_dev")],
         &[],
     );
     assert_eq!(st, 200);
@@ -407,10 +407,7 @@ fn cas_blob_sha256_verification_dedup_range_206_and_peaks() {
         addr,
         "GET",
         &format!("/api/v1/blobs/{good_sha}"),
-        &[
-            ("x-dev-user-id", "user_local_steve"),
-            ("Range", "bytes=0-15"),
-        ],
+        &[("x-dev-user-id", "user_local_dev"), ("Range", "bytes=0-15")],
         &[],
     );
     assert_eq!(st, 206);
@@ -421,7 +418,7 @@ fn cas_blob_sha256_verification_dedup_range_206_and_peaks() {
         addr,
         "GET",
         &format!("/api/v1/blobs/{good_sha}/peaks"),
-        "user_local_steve",
+        "user_local_dev",
         None,
     );
     assert_eq!(st, 200);
@@ -438,7 +435,7 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         addr,
         "POST",
         "/api/v1/projects",
-        "user_local_steve",
+        "user_local_dev",
         Some(json!({ "title": "Workflow Song" })),
     );
     assert_eq!(st, 201);
@@ -449,7 +446,7 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         addr,
         "POST",
         &format!("/api/v1/projects/{pid}/tools/execute"),
-        "user_local_steve",
+        "user_local_dev",
         Some(json!({ "method": "generate_track", "params": { "name": "Pad", "toneHz": 330.0 } })),
     );
     assert_eq!(st, 200);
@@ -459,7 +456,7 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         addr,
         "POST",
         &format!("/api/v1/projects/{pid}/tools/execute"),
-        "user_local_steve",
+        "user_local_dev",
         Some(json!({ "method": "create_scene", "params": { "name": "Drop", "tracks": [1, 2] } })),
     );
     assert_eq!(st, 200);
@@ -469,7 +466,7 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         addr,
         "POST",
         &format!("/api/v1/projects/{pid}/tools/execute"),
-        "user_local_steve",
+        "user_local_dev",
         Some(json!({ "method": "launch_scene", "params": { "sceneId": scene_id } })),
     );
     assert_eq!(st, 200);
@@ -478,7 +475,7 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         addr,
         "POST",
         &format!("/api/v1/projects/{pid}/tools/execute"),
-        "user_local_steve",
+        "user_local_dev",
         Some(
             json!({ "method": "choose_plugin", "params": { "trackId": 1, "pluginId": "vst3:surge-xt" } }),
         ),
@@ -491,7 +488,7 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         addr,
         "POST",
         &format!("/api/v1/projects/{pid}/tools/execute"),
-        "user_local_steve",
+        "user_local_dev",
         Some(
             json!({ "method": "choose_preset", "params": { "trackId": 1, "presetId": "factory/pads/bell-pad" } }),
         ),
@@ -502,7 +499,7 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         addr,
         "POST",
         &format!("/api/v1/projects/{pid}/tools/execute"),
-        "user_local_steve",
+        "user_local_dev",
         Some(json!({ "method": "choose_preset", "params": { "trackId": 2, "presetId": "x" } })),
     );
     assert_eq!(st, 400, "track 2 plays familiar:gain, which has no presets");
@@ -511,7 +508,7 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         addr,
         "POST",
         &format!("/api/v1/projects/{pid}/tools/execute"),
-        "user_local_steve",
+        "user_local_dev",
         Some(json!({ "method": "freeze_track", "params": { "trackId": 1 } })),
     );
     assert_eq!(st, 400, "{refused}");
@@ -525,7 +522,7 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         addr,
         "PUT",
         &format!("/api/v1/blobs/{stem_sha}?ext=qoa&kind=track_freeze"),
-        &[("x-dev-user-id", "user_local_steve")],
+        &[("x-dev-user-id", "user_local_dev")],
         &stem_qoa,
     );
     assert_eq!(st, 200);
@@ -533,7 +530,7 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         addr,
         "POST",
         &format!("/api/v1/projects/{pid}/tools/execute"),
-        "user_local_steve",
+        "user_local_dev",
         Some(
             json!({ "method": "freeze_track", "params": { "trackId": 1, "blobSha256": stem_sha } }),
         ),
@@ -546,7 +543,7 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         addr,
         "GET",
         &format!("/api/v1/projects/{pid}"),
-        "user_local_steve",
+        "user_local_dev",
         None,
     );
     assert_eq!(st, 200);
@@ -560,7 +557,7 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         addr,
         "POST",
         &format!("/api/v1/projects/{pid}/tools/execute"),
-        "user_local_steve",
+        "user_local_dev",
         Some(json!({ "method": "unfreeze_track", "params": { "trackId": 1 } })),
     );
     assert_eq!(st, 200);
@@ -572,7 +569,7 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         addr,
         "POST",
         &format!("/api/v1/projects/{pid}/export"),
-        "user_local_steve",
+        "user_local_dev",
         Some(json!({ "format": "wav" })),
     );
     assert_eq!(st, 200);
@@ -581,7 +578,7 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         addr,
         "GET",
         wav_url,
-        &[("x-dev-user-id", "user_local_steve")],
+        &[("x-dev-user-id", "user_local_dev")],
         &[],
     );
     assert_eq!(st, 200);
@@ -594,7 +591,7 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         addr,
         "POST",
         &format!("/api/v1/projects/{pid}/export"),
-        "user_local_steve",
+        "user_local_dev",
         Some(json!({ "format": "qoa" })),
     );
     assert_eq!(st, 200);
@@ -603,7 +600,7 @@ fn studio_tools_execute_and_headless_wav_qoa_export() {
         addr,
         "GET",
         qoa_url,
-        &[("x-dev-user-id", "user_local_steve")],
+        &[("x-dev-user-id", "user_local_dev")],
         &[],
     );
     assert_eq!(st, 200);
@@ -623,7 +620,7 @@ fn coop_coep_headers_present_on_app_and_api_routes() {
             addr,
             "GET",
             path,
-            &[("x-dev-user-id", "user_local_steve")],
+            &[("x-dev-user-id", "user_local_dev")],
             &[],
         );
         assert_eq!(st, 200, "path {path} returned {st}");
@@ -835,4 +832,123 @@ fn studio_web_ui_serves_multi_instrument_controls_and_open_source_disclosures() 
             "studio-app.js missing {expected}"
         );
     }
+}
+
+/// The development sign-in believes whoever asks, so it listens on this computer only: an address that others can reach is
+/// refused before anything is opened, and taken only by the call that says so.
+#[test]
+fn the_development_sign_in_is_refused_on_an_address_that_others_can_reach() {
+    use grimoire_saas_server::auth::LocalDevAuthProvider;
+    let dir = TempDir::new("remote");
+    let data = dir.path.join("data");
+    for bind in ["0.0.0.0:0", "[::]:0", "192.0.2.1:0", "[::ffff:192.0.2.1]:0"] {
+        let e = RunningServer::start_local(bind, &data).err().expect(bind);
+        assert!(e.contains("--allow-insecure-remote-dev"), "{bind}: {e}");
+        assert!(!data.exists(), "{bind}: nothing is made");
+    }
+    for bind in ["127.0.0.1:0", "localhost:0"] {
+        let srv = RunningServer::start_local(bind, &data).expect(bind);
+        assert!(srv.addr().ip().is_loopback());
+    }
+    let srv =
+        RunningServer::start_insecure_remote("0.0.0.0:0", &data, LocalDevAuthProvider::default())
+            .unwrap();
+    let here = SocketAddr::from(([127, 0, 0, 1], srv.addr().port()));
+    assert_eq!(http_req(here, "GET", "/api/v1/auth/me", &[], &[]).0, 200);
+}
+
+/// A real sign-in may listen anywhere, and has no route that hands out a persona.
+#[test]
+fn a_real_sign_in_has_no_persona_route() {
+    use grimoire_saas_server::auth::{IdentityVerifier, VerifiedIdentity};
+    struct Nobody;
+    impl IdentityVerifier for Nobody {
+        fn verify_request(&self, _: &BTreeMap<String, String>) -> Option<VerifiedIdentity> {
+            None
+        }
+    }
+    let dir = TempDir::new("real-sign-in");
+    let srv = RunningServer::start("0.0.0.0:0", &dir.path, std::sync::Arc::new(Nobody)).unwrap();
+    let here = SocketAddr::from(([127, 0, 0, 1], srv.addr().port()));
+    let body = br#"{"user_id":"user_local_dev"}"#;
+    let (st, headers, _) = http_req(here, "POST", "/api/v1/auth/dev-persona", &[], body);
+    assert_eq!(st, 401);
+    assert!(!headers.contains_key("set-cookie"));
+}
+
+/// Projects that another default persona owns stay in reach: the server can be started as that one.
+#[test]
+fn the_default_persona_can_be_named_and_a_bad_name_is_refused() {
+    use grimoire_saas_server::auth::{IdentityVerifier, LocalDevAuthProvider};
+    let who = |id: Option<&str>| {
+        LocalDevAuthProvider::with_default(id)
+            .map(|p| p.verify_request(&BTreeMap::new()).unwrap().user_id)
+    };
+    assert_eq!(who(None).unwrap(), "user_local_dev");
+    assert_eq!(who(Some("user_local_before")).unwrap(), "user_local_before");
+    for bad in ["", "before", "user_local_a b"] {
+        assert!(who(Some(bad)).unwrap_err().contains("GRIMOIRE_DEV_USER_ID"));
+    }
+}
+
+/// The program itself: an address that others can reach ends it with the reason, and so does an option it does not know.
+#[test]
+fn the_program_says_why_it_does_not_start() {
+    let dir = TempDir::new("program");
+    let run = |args: &[&str]| {
+        let mut program = std::process::Command::new(env!("CARGO_BIN_EXE_grimoire-saas-server"))
+            .args(args)
+            .current_dir(&dir.path)
+            .env_remove("GRIMOIRE_DATA_DIR")
+            .env_remove("GRIMOIRE_DEV_USER_ID")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // One that starts after all would run for ever.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while program.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() > end {
+                program.kill().unwrap();
+                program.wait().unwrap();
+                panic!("it started: {args:?}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let out = program.wait_with_output().unwrap();
+        (out.status.code(), String::from_utf8(out.stderr).unwrap())
+    };
+    let (code, said) = run(&["--bind", "0.0.0.0:0"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("asks for no password"), "{said}");
+    let (code, said) = run(&["--data-dri", "x"]);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("unknown option --data-dri"), "{said}");
+    assert_eq!(fs::read_dir(&dir.path).unwrap().count(), 0);
+}
+
+/// Every module that the page's own module imports is in this repository, and exports what is imported by name.
+#[test]
+fn the_page_imports_only_what_this_repository_serves() {
+    let dir = TempDir::new("page-imports");
+    let srv = RunningServer::start_local("127.0.0.1:0", &dir.path).unwrap();
+    let get = |path: &str| {
+        let (st, _, body) = http_req(srv.addr(), "GET", path, &[], &[]);
+        assert_eq!(st, 200, "{path}");
+        String::from_utf8(body).unwrap()
+    };
+    let app = get("/studio-app.js");
+    let mut seen = 0;
+    for import in app.split("import {").skip(1) {
+        let (names, rest) = import.split_once("} from \"").unwrap();
+        let module = get(rest.split('"').next().unwrap());
+        for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            let exported = ["function", "const", "class"]
+                .iter()
+                .any(|kind| module.contains(&format!("export {kind} {name}")));
+            assert!(exported, "{name}");
+            seen += 1;
+        }
+    }
+    assert!(seen >= 10, "{seen} names");
 }

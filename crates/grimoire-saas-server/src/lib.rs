@@ -7,7 +7,7 @@ pub mod http;
 pub mod storage;
 
 use std::io;
-use std::net::{SocketAddr, TcpListener};
+use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +26,8 @@ pub struct RunningServer {
 }
 
 impl RunningServer {
-    /// Starts the Studio SaaS server on `bind_addr` backed by `data_dir`.
+    /// Starts the Studio SaaS server on `bind_addr` backed by `data_dir`. With a development sign-in
+    /// ([`IdentityVerifier::is_development`]) an address that other computers can reach is refused.
     pub fn start(
         bind_addr: &str,
         data_dir: &Path,
@@ -42,6 +43,32 @@ impl RunningServer {
         auth: Arc<dyn IdentityVerifier>,
         assets: AssetPaths,
     ) -> Result<Self, String> {
+        Self::start_on(bind_addr, data_dir, auth, assets, false)
+    }
+
+    fn start_on(
+        bind_addr: &str,
+        data_dir: &Path,
+        auth: Arc<dyn IdentityVerifier>,
+        assets: AssetPaths,
+        insecure_remote: bool,
+    ) -> Result<Self, String> {
+        // Resolved once: the addresses that are judged are those that are bound.
+        let addrs: Vec<SocketAddr> = bind_addr
+            .to_socket_addrs()
+            .map_err(|e| format!("bind {bind_addr}: {e}"))?
+            .collect();
+        let remote = addrs.iter().find(|a| !a.ip().to_canonical().is_loopback());
+        if let Some(a) = remote
+            && auth.is_development()
+            && !insecure_remote
+        {
+            return Err(format!(
+                "{a} can be reached from other computers, and the development sign-in asks for no password: whoever \
+                 connects can read and change every project. Use 127.0.0.1, or pass --allow-insecure-remote-dev"
+            ));
+        }
+
         let storage = Arc::new(SaasStorage::open(data_dir)?);
         let state = Arc::new(ServerState {
             storage,
@@ -50,7 +77,7 @@ impl RunningServer {
         });
 
         let listener =
-            TcpListener::bind(bind_addr).map_err(|e| format!("bind {bind_addr}: {e}"))?;
+            TcpListener::bind(&addrs[..]).map_err(|e| format!("bind {bind_addr}: {e}"))?;
         listener
             .set_nonblocking(true)
             .map_err(|e| format!("nonblocking listener: {e}"))?;
@@ -83,12 +110,28 @@ impl RunningServer {
         })
     }
 
-    /// Starts with default [`LocalDevAuthProvider`].
+    /// Starts with default [`LocalDevAuthProvider`], on this computer only.
     pub fn start_local(bind_addr: &str, data_dir: &Path) -> Result<Self, String> {
         Self::start(
             bind_addr,
             data_dir,
             Arc::new(LocalDevAuthProvider::default()),
+        )
+    }
+
+    /// As [`start`](Self::start) with a [`LocalDevAuthProvider`], on an address that other computers may reach.
+    /// **Everyone who reaches it can read and change every project:** the sign-in asks for no password.
+    pub fn start_insecure_remote(
+        bind_addr: &str,
+        data_dir: &Path,
+        auth: LocalDevAuthProvider,
+    ) -> Result<Self, String> {
+        Self::start_on(
+            bind_addr,
+            data_dir,
+            Arc::new(auth),
+            AssetPaths::discover(),
+            true,
         )
     }
 

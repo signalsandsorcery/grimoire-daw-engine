@@ -243,6 +243,10 @@ async function refreshProjects(selectId = null) {
   renderState(detail);
   await refreshRevisions();
   authBadge.textContent = `User: ${me.user.id}`;
+  // The server may have been started with a persona of its own (GRIMOIRE_DEV_USER_ID).
+  if (!Array.from(personaSelect.options).some((o) => o.value === me.user.id)) {
+    personaSelect.add(new Option(me.user.id, me.user.id));
+  }
   personaSelect.value = me.user.id;
 }
 

@@ -23,7 +23,7 @@ pub struct AssetPaths {
     pub saas_web_dir: PathBuf,
     /// Worklet & OPFS worker web directory (`crates/grimoire-web/web`).
     pub core_web_dir: PathBuf,
-    /// Compiled `glyphwork-audio-ui/dist/index.js`.
+    /// The Glyphwork functions the page uses (`crates/grimoire-web/web/glyphwork.js`).
     pub glyphwork_js: PathBuf,
     /// Compiled `grimoire_web.wasm`.
     pub grimoire_wasm: PathBuf,
@@ -55,18 +55,16 @@ impl AssetPaths {
             .join("target")
             .join("wasm32-unknown-unknown")
             .join("release");
-        let sas_lab = workspace_root.parent().unwrap_or(&workspace_root);
+        let core_web_dir = workspace_root
+            .join("crates")
+            .join("grimoire-web")
+            .join("web");
+        let beside = workspace_root.parent().unwrap_or(&workspace_root);
 
         Self {
             saas_web_dir: manifest_dir.join("web"),
-            core_web_dir: workspace_root
-                .join("crates")
-                .join("grimoire-web")
-                .join("web"),
-            glyphwork_js: sas_lab
-                .join("glyphwork-audio-ui")
-                .join("dist")
-                .join("index.js"),
+            glyphwork_js: core_web_dir.join("glyphwork.js"),
+            core_web_dir,
             grimoire_wasm: release_dir.join("grimoire_web.wasm"),
             plugin_wasm: release_dir.join("familiar_gain_wasm.wasm"),
             instruments_dir: std::env::var_os("GRIMOIRE_WEB_INSTRUMENTS").map(PathBuf::from),
@@ -74,8 +72,7 @@ impl AssetPaths {
             ring_js: std::env::var_os("AETHERGATE_RING_JS")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| {
-                    sas_lab
-                        .join("aethergate-audio-platform/crates/aethergate-web/js/render-ring.js")
+                    beside.join("aethergate-audio-platform/crates/aethergate-web/js/render-ring.js")
                 }),
         }
     }
@@ -256,7 +253,8 @@ fn dispatch(state: &ServerState, req: &HttpRequest) -> HttpResponse {
 }
 
 fn dispatch_api(state: &ServerState, req: &HttpRequest) -> HttpResponse {
-    if req.method == "POST" && req.path == "/api/v1/auth/dev-persona" {
+    if req.method == "POST" && req.path == "/api/v1/auth/dev-persona" && state.auth.is_development()
+    {
         #[derive(Deserialize)]
         struct PersonaReq {
             user_id: String,
