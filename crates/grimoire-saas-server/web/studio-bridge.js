@@ -66,7 +66,7 @@ export function createWebSaasBridge(hooks = {}) {
       if (hooks.onWorkletMessage) hooks.onWorkletMessage(msg);
       if (msg.type === "meter" && hooks.onMeter) hooks.onMeter(msg.peak || 0);
       else if (msg.type === "ready" && hooks.onLog) {
-        hooks.onLog(`Studio AudioWorklet ready @ ${audioCtx.sampleRate} Hz (COI=${self.crossOriginIsolated})`);
+        hooks.onLog(`Lab AudioWorklet ready @ ${audioCtx.sampleRate} Hz (COI=${self.crossOriginIsolated})`);
       } else if (msg.type === "pluginLoaded" && hooks.onLog) {
         hooks.onLog(`Dynamic external WASM plugin loaded: ${msg.id} (ABI=${msg.abi})`);
       } else if (msg.type === "rpc" && hooks.onLog) {

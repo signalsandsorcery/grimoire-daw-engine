@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "Local-first pure-Rust Studio SaaS persistence, CAS media, and headless render server."
+description = "Local-first pure-Rust Lab SaaS persistence, CAS media, and headless render server."
 
 [lib]
 path = "src/lib.rs"

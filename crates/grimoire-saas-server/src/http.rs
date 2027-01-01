@@ -311,7 +311,7 @@ fn dispatch_api(state: &ServerState, req: &HttpRequest) -> HttpResponse {
                 let title = serde_json::from_slice::<CreateReq>(&req.body)
                     .ok()
                     .and_then(|r| r.title)
-                    .unwrap_or_else(|| "Untitled Studio Project".to_owned());
+                    .unwrap_or_else(|| "Untitled Lab Project".to_owned());
                 match state.storage.create_project(&identity, &title) {
                     Ok(detail) => HttpResponse::json(201, "Created", json!(detail)),
                     Err(e) => HttpResponse::err(e),

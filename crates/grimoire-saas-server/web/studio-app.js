@@ -226,7 +226,7 @@ async function refreshProjects(selectId = null) {
   const listRes = await bridge.projects.list();
   let projects = listRes.projects || [];
   if (projects.length === 0) {
-    const created = await bridge.projects.create("Demo Studio Project");
+    const created = await bridge.projects.create("Demo Lab Project");
     projects = [created.meta];
     renderState(created);
   }
@@ -259,7 +259,7 @@ projectSelect.addEventListener("change", async () => {
 });
 
 createProjectBtn.addEventListener("click", async () => {
-  const title = newProjectTitle.value.trim() || "Untitled Studio Project";
+  const title = newProjectTitle.value.trim() || "Untitled Lab Project";
   const created = await bridge.projects.create(title);
   await refreshProjects(created.meta.id);
   appendLog(`Created project '${title}' (${created.meta.id})`);
@@ -273,7 +273,7 @@ saveProjectBtn.addEventListener("click", async () => {
     scenes: currentDetail.scenes,
     arrangement: currentDetail.arrangement,
     mixer_graph: currentDetail.mixer_graph,
-    summary: "Manual Studio Save",
+    summary: "Manual Lab Save",
   };
   await bridge.opfs.writeDraft("session.json", JSON.stringify(payload));
   const res = await bridge.projects.commit(currentDetail.meta.id, payload);

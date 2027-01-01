@@ -464,7 +464,7 @@ impl SaasStorage {
     ) -> Result<ProjectDetail, ApiError> {
         let _ = self.upsert_user(identity)?;
         let clean_title = if title.trim().is_empty() {
-            "Untitled Studio Project".to_owned()
+            "Untitled Lab Project".to_owned()
         } else {
             title.trim().to_owned()
         };

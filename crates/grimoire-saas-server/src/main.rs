@@ -29,7 +29,7 @@ fn main() {
 
     let srv = RunningServer::start_local(&bind, &data_dir).expect("start grimoire-saas-server");
     println!(
-        "Signals & Sorcery Studio SaaS Server listening at http://{}",
+        "Signals & Sorcery Lab SaaS Server listening at http://{}",
         srv.addr()
     );
     println!(

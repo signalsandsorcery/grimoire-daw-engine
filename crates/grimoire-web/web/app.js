@@ -64,7 +64,7 @@ async function ensureAudio() {
       peakMeter.value = meterFillRatio(pk);
       dbReadout.textContent = linearToDbfs(pk).toFixed(1) + " dBFS";
     } else if (msg.type === "ready") {
-      appendLog("Studio WASM AudioWorklet ready @ " + audioCtx.sampleRate + " Hz (COI=" + self.crossOriginIsolated + ")");
+      appendLog("Lab WASM AudioWorklet ready @ " + audioCtx.sampleRate + " Hz (COI=" + self.crossOriginIsolated + ")");
     } else if (msg.type === "plugin") {
       appendLog("SummonerWeb(" + msg.id + ") -> " + (msg.result === 1 ? "InWorkletWasm" : "Unavailable (graceful fallback)"));
     } else if (msg.type === "pluginLoaded") {
