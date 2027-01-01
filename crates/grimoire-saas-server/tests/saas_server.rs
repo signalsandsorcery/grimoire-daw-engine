@@ -952,3 +952,112 @@ fn the_page_imports_only_what_this_repository_serves() {
     }
     assert!(seen >= 10, "{seen} names");
 }
+
+/// One request with the headers as they are given, without a `Host` of its own.
+fn raw_req(addr: SocketAddr, method: &str, path: &str, headers: &str, body: &str) -> String {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    let text = format!(
+        "{method} {path} HTTP/1.1\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(text.as_bytes()).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    answer
+}
+
+fn status(answer: &str) -> &str {
+    &answer[9..12]
+}
+
+/// A web site whose name leads to this computer is not answered: its page could read every project.
+#[test]
+fn a_request_for_another_name_than_this_computers_is_refused() {
+    use grimoire_saas_server::auth::LocalDevAuthProvider;
+    let dir = TempDir::new("foreign-host");
+    let srv = RunningServer::start_local("127.0.0.1:0", &dir.path).unwrap();
+    let get = |host: &str| raw_req(srv.addr(), "GET", "/api/v1/projects", host, "");
+    for host in [
+        "Host: attacker.example\r\n",
+        "Host: attacker.example:8787\r\n",
+        "Host: 127.0.0.1.attacker.example\r\n",
+        "Host: localhost.attacker.example:8787\r\n",
+        "Host: 192.0.2.1:8787\r\n",
+        "Host: [::1]attacker.example\r\n",
+        "Host: \r\n",
+        "",
+    ] {
+        let answer = get(host);
+        assert_eq!(status(&answer), "403", "{host:?}");
+        assert!(answer.contains("foreign_host"), "{host:?}");
+    }
+    for host in [
+        "Host: localhost:8787\r\n",
+        "Host: LOCALHOST\r\n",
+        "Host: 127.0.0.1:9\r\n",
+        "Host: [::1]:8787\r\n",
+    ] {
+        assert_eq!(status(&get(host)), "200", "{host:?}");
+    }
+    drop(srv);
+    // A server that was told to listen for others is asked for by any name.
+    let srv = RunningServer::start_insecure_remote(
+        "0.0.0.0:0",
+        &dir.path,
+        LocalDevAuthProvider::default(),
+    )
+    .unwrap();
+    let here = SocketAddr::from(([127, 0, 0, 1], srv.addr().port()));
+    let answer = raw_req(
+        here,
+        "GET",
+        "/api/v1/projects",
+        "Host: studio.example\r\n",
+        "",
+    );
+    assert_eq!(status(&answer), "200");
+}
+
+/// A page of another site can send a request without being allowed to read the answer. One that changes something is
+/// refused, and has changed nothing.
+#[test]
+fn a_page_of_another_site_changes_nothing() {
+    let dir = TempDir::new("foreign-origin");
+    let srv = RunningServer::start_local("127.0.0.1:0", &dir.path).unwrap();
+    let addr = srv.addr();
+    let post = |path: &str, origin: &str| {
+        // As a form or a simple fetch sends it: no preflight comes first.
+        let headers = format!("Host: {addr}\r\nContent-Type: text/plain\r\n{origin}");
+        raw_req(
+            addr,
+            "POST",
+            path,
+            &headers,
+            r#"{"title":"x","user_id":"user_local_x"}"#,
+        )
+    };
+    for origin in [
+        "Origin: https://attacker.example\r\n".to_owned(),
+        "Origin: http://localhost:1\r\n".to_owned(), // another program's page on this computer
+        format!("Origin: http://{addr}.attacker.example\r\n"),
+        "Origin: null\r\n".to_owned(),
+    ] {
+        for path in ["/api/v1/projects", "/api/v1/auth/dev-persona"] {
+            let answer = post(path, &origin);
+            assert_eq!(status(&answer), "403", "{path} {origin:?}");
+            assert!(answer.contains("foreign_origin"), "{path} {origin:?}");
+            assert!(!answer.to_lowercase().contains("set-cookie"));
+        }
+    }
+    let projects = || {
+        let (_, _, body) = http_req(addr, "GET", "/api/v1/projects", &[], &[]);
+        let list: Value = serde_json::from_slice(&body).unwrap();
+        list["projects"].as_array().unwrap().len()
+    };
+    assert_eq!(projects(), 0);
+    // Its own page, and a program that is no browser.
+    let own = post("/api/v1/projects", &format!("Origin: http://{addr}\r\n"));
+    assert_eq!(status(&own), "201");
+    assert_eq!(status(&post("/api/v1/projects", "")), "201");
+    assert_eq!(projects(), 2);
+}

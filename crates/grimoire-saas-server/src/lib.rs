@@ -69,11 +69,13 @@ impl RunningServer {
             ));
         }
 
+        let local_only = auth.is_development() && !insecure_remote;
         let storage = Arc::new(SaasStorage::open(data_dir)?);
         let state = Arc::new(ServerState {
             storage,
             auth,
             assets,
+            local_only,
         });
 
         let listener =

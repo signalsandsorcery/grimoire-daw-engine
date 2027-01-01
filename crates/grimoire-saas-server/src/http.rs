@@ -86,6 +86,8 @@ pub struct ServerState {
     pub auth: Arc<dyn IdentityVerifier>,
     /// Asset locations on disk.
     pub assets: AssetPaths,
+    /// Only requests that name this computer are answered ([`names_this_computer`]).
+    pub local_only: bool,
 }
 
 struct HttpRequest {
@@ -238,7 +240,44 @@ fn parse_target(target: &str) -> (String, BTreeMap<String, String>) {
     (path.to_owned(), query)
 }
 
+/// Whether the `Host` header is `localhost` or a loopback address, with any port (a tunnel has its own). A web site can
+/// let its own name lead to 127.0.0.1, and the browser then takes this server for that site: it lets the site's page
+/// read every answer. The name it was asked for is still the site's.
+fn names_this_computer(host: Option<&str>) -> bool {
+    let Some(host) = host else { return false };
+    let name = match host.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((ip, rest)) if rest.is_empty() || rest.starts_with(':') => ip,
+            _ => return false,
+        },
+        None => host.split_once(':').map_or(host, |(name, _)| name),
+    };
+    name.eq_ignore_ascii_case("localhost")
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
+}
+
+/// Whether the request comes from a page of another site: browsers say in `Origin` which page sends a request that changes
+/// something. A program that is no browser sends none.
+fn from_another_site(req: &HttpRequest) -> bool {
+    let Some(origin) = req.headers.get("origin") else {
+        return false;
+    };
+    let site = (origin.strip_prefix("http://")).or_else(|| origin.strip_prefix("https://"));
+    match (site, req.headers.get("host")) {
+        (Some(site), Some(host)) => !site.eq_ignore_ascii_case(host),
+        _ => true,
+    }
+}
+
 fn dispatch(state: &ServerState, req: &HttpRequest) -> HttpResponse {
+    if state.local_only && !names_this_computer(req.headers.get("host").map(String::as_str)) {
+        return HttpResponse::json(403, "Forbidden", json!({ "error": "foreign_host" }));
+    }
+    if req.method != "GET" && req.method != "HEAD" && from_another_site(req) {
+        return HttpResponse::json(403, "Forbidden", json!({ "error": "foreign_origin" }));
+    }
     if req.path.starts_with("/api/") {
         return dispatch_api(state, req);
     }
