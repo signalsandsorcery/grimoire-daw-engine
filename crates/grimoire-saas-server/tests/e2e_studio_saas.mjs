@@ -1,11 +1,17 @@
-import { chromium } from "file:///C:/Users/steve/tools/pw/node_modules/playwright/index.mjs";
+// Run from a folder where `npm install playwright` was done, after `cargo build -p grimoire-saas-server`. SAAS_SERVER_BIN
+// names another server; PLAYWRIGHT_MODULE names a Playwright that is installed somewhere else (its index.mjs).
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const playwright = process.env.PLAYWRIGHT_MODULE || createRequire(path.join(process.cwd(), "x.js")).resolve("playwright");
+const { chromium } = await import(pathToFileURL(playwright).href).then((m) => (m.chromium ? m : m.default));
 
 const serverBin = process.env.SAAS_SERVER_BIN
-  || "C:/Users/steve/sas-lab/grimoire-daw-engine/target/debug/grimoire-saas-server.exe";
+  || fileURLToPath(new URL(`../../../target/debug/grimoire-saas-server${process.platform === "win32" ? ".exe" : ""}`, import.meta.url));
 const port = Number(process.env.SAAS_TEST_PORT || 8788);
 const baseUrl = `http://127.0.0.1:${port}`;
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "grimoire-saas-e2e-"));
