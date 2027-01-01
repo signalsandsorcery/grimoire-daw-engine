@@ -6,10 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+documentation = "https://docs.rs/grimoire-core"
 publish.workspace = true
 readme = "../../README.md"
 categories = ["multimedia::audio"]
-keywords = ["audio", "daw", "engine", "sans-io"]
+keywords = ["signals-and-sorcery", "audio", "daw", "engine", "sans-io"]
 description = "The core of a DAW engine, without threads or devices of its own: your program sends it typed commands, gives it time to work and does the storing"
 
 [dependencies]
