@@ -86,7 +86,7 @@ pub struct ServerState {
     pub auth: Arc<dyn IdentityVerifier>,
     /// Asset locations on disk.
     pub assets: AssetPaths,
-    /// Only requests that name this computer are answered ([`names_this_computer`]).
+    /// Only requests that name this computer are answered (`localhost` and loopback addresses).
     pub local_only: bool,
 }
 
