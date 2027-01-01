@@ -4,7 +4,7 @@ A small independent WASM target for the browser host. Scriptorium decodes the au
 
 ## Build and check
 
-Check out grimoire-daw-engine, [cantrips-audio-dsp](https://github.com/signalsandsorcery/cantrips-audio-dsp) and [scriptorium-audio-media](https://github.com/signalsandsorcery/scriptorium-audio-media) as siblings, each at its current main. The adapter also uses grimoire-core and grimoire-rpc in this repository, including the pinned Orrery dependency. The path dependencies use the local checkouts.
+Clone grimoire-daw-engine. [Cantrips](https://github.com/signalsandsorcery/cantrips-audio-dsp) and [Scriptorium](https://github.com/signalsandsorcery/scriptorium-audio-media) are git dependencies, each with its commit in [Cargo.toml](Cargo.toml). The adapter also uses grimoire-core and grimoire-rpc in this repository.
 
 ```sh
 cd grimoire-daw-engine/crates/grimoire-web/sampler

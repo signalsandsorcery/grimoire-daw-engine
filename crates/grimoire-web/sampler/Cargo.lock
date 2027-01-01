@@ -5,6 +5,7 @@ version = 4
 [[package]]
 name = "cantrips"
 version = "0.8.0"
+source = "git+https://github.com/signalsandsorcery/cantrips-audio-dsp?rev=64aee7aaff2bf5b3fd6fc68b833a4644659f6188#64aee7aaff2bf5b3fd6fc68b833a4644659f6188"
 dependencies = [
  "libm",
 ]
@@ -81,6 +82,7 @@ dependencies = [
 [[package]]
 name = "scriptorium-codec"
 version = "0.3.0"
+source = "git+https://github.com/signalsandsorcery/scriptorium-audio-media?rev=b49d50f63a9a1dd6a39b233e27c856cecefde29f#b49d50f63a9a1dd6a39b233e27c856cecefde29f"
 dependencies = [
  "scriptorium-flac",
 ]
@@ -88,6 +90,7 @@ dependencies = [
 [[package]]
 name = "scriptorium-flac"
 version = "0.3.1"
+source = "git+https://github.com/signalsandsorcery/scriptorium-audio-media?rev=b49d50f63a9a1dd6a39b233e27c856cecefde29f#b49d50f63a9a1dd6a39b233e27c856cecefde29f"
 
 [[package]]
 name = "serde"

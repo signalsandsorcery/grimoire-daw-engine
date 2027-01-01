@@ -16,8 +16,8 @@ crate-type = ["cdylib", "rlib"]
 grimoire-core = { path = "../../grimoire-core" }
 grimoire-rpc = { path = "../../grimoire-rpc" }
 serde_json = "1"
-cantrips = { path = "../../../../cantrips-audio-dsp/crates/cantrips" }
-scriptorium-codec = { path = "../../../../scriptorium-audio-media/crates/scriptorium-codec" }
+cantrips = { git = "https://github.com/signalsandsorcery/cantrips-audio-dsp", rev = "64aee7aaff2bf5b3fd6fc68b833a4644659f6188" }
+scriptorium-codec = { git = "https://github.com/signalsandsorcery/scriptorium-audio-media", rev = "b49d50f63a9a1dd6a39b233e27c856cecefde29f" }
 
 [profile.release]
 lto = true

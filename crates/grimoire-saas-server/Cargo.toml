@@ -16,14 +16,14 @@ name = "grimoire-saas-server"
 path = "src/main.rs"
 
 [dependencies]
-cantrips = { path = "../../../cantrips-audio-dsp/crates/cantrips" }
-familiar-wasm-abi = { path = "../../../familiar-plugin-sdk/crates/familiar-wasm-abi" }
+cantrips.workspace = true
+familiar-wasm-abi.workspace = true
 grimoire-core = { path = "../grimoire-core" }
 grimoire-rpc = { path = "../grimoire-rpc" }
 grimoire-web = { path = "../grimoire-web" }
-scriptorium-codec = { path = "../../../scriptorium-audio-media/crates/scriptorium-codec", features = ["flac"] }
+scriptorium-codec = { workspace = true, features = ["flac"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-summoner-web = { path = "../../../summoner-plugin-host/crates/summoner-web" }
-tapestry-store = { path = "../../../tapestry-session-model/crates/tapestry-store", features = ["real-io", "serde"] }
+summoner-web.workspace = true
+tapestry-store = { workspace = true, features = ["real-io", "serde"] }

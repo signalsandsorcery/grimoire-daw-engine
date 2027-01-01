@@ -20,6 +20,7 @@ dependencies = [
 [[package]]
 name = "cantrips"
 version = "0.8.0"
+source = "git+https://github.com/signalsandsorcery/cantrips-audio-dsp?rev=64aee7aaff2bf5b3fd6fc68b833a4644659f6188#64aee7aaff2bf5b3fd6fc68b833a4644659f6188"
 dependencies = [
  "libm",
 ]
@@ -79,6 +80,7 @@ dependencies = [
 [[package]]
 name = "familiar-wasm-abi"
 version = "0.1.0"
+source = "git+https://github.com/signalsandsorcery/familiar-plugin-sdk?rev=467ee52d3077db04fbe527f4c9aa18b3e87a50ba#467ee52d3077db04fbe527f4c9aa18b3e87a50ba"
 
 [[package]]
 name = "generic-array"
@@ -163,6 +165,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "leyline"
 version = "0.6.0"
+source = "git+https://github.com/signalsandsorcery/leyline-audio-graph?rev=1df4a6a1db2fd95c3249d88b83e158ab8d48995d#1df4a6a1db2fd95c3249d88b83e158ab8d48995d"
 
 [[package]]
 name = "libc"
@@ -206,6 +209,7 @@ dependencies = [
 [[package]]
 name = "procession"
 version = "0.2.0"
+source = "git+https://github.com/signalsandsorcery/procession-timeline-engine?rev=0b411bfd99636c452bf22b3fb7ba4255443b9d4c#0b411bfd99636c452bf22b3fb7ba4255443b9d4c"
 dependencies = [
  "orrery-time",
 ]
@@ -241,6 +245,7 @@ dependencies = [
 [[package]]
 name = "scriptorium-codec"
 version = "0.3.0"
+source = "git+https://github.com/signalsandsorcery/scriptorium-audio-media?rev=b49d50f63a9a1dd6a39b233e27c856cecefde29f#b49d50f63a9a1dd6a39b233e27c856cecefde29f"
 dependencies = [
  "scriptorium-flac",
 ]
@@ -248,6 +253,7 @@ dependencies = [
 [[package]]
 name = "scriptorium-flac"
 version = "0.3.1"
+source = "git+https://github.com/signalsandsorcery/scriptorium-audio-media?rev=b49d50f63a9a1dd6a39b233e27c856cecefde29f#b49d50f63a9a1dd6a39b233e27c856cecefde29f"
 
 [[package]]
 name = "serde"
@@ -306,6 +312,7 @@ dependencies = [
 [[package]]
 name = "summoner-proto"
 version = "0.4.3"
+source = "git+https://github.com/signalsandsorcery/summoner-plugin-host?rev=a837e252ec54ff05d0cf0c2b1b8b9a1faef425cc#a837e252ec54ff05d0cf0c2b1b8b9a1faef425cc"
 dependencies = [
  "orrery-time",
  "runecraft-contracts",
@@ -316,6 +323,7 @@ dependencies = [
 [[package]]
 name = "summoner-web"
 version = "0.4.3"
+source = "git+https://github.com/signalsandsorcery/summoner-plugin-host?rev=a837e252ec54ff05d0cf0c2b1b8b9a1faef425cc#a837e252ec54ff05d0cf0c2b1b8b9a1faef425cc"
 dependencies = [
  "serde",
  "serde_json",
@@ -336,6 +344,7 @@ dependencies = [
 [[package]]
 name = "tapestry-opfs"
 version = "0.1.0"
+source = "git+https://github.com/signalsandsorcery/tapestry-session-model?rev=dcded41d8acd9701c22403181448de10bef6ebdc#dcded41d8acd9701c22403181448de10bef6ebdc"
 dependencies = [
  "tapestry-store",
 ]
@@ -343,6 +352,7 @@ dependencies = [
 [[package]]
 name = "tapestry-store"
 version = "0.1.0"
+source = "git+https://github.com/signalsandsorcery/tapestry-session-model?rev=dcded41d8acd9701c22403181448de10bef6ebdc#dcded41d8acd9701c22403181448de10bef6ebdc"
 dependencies = [
  "rustix",
  "serde",

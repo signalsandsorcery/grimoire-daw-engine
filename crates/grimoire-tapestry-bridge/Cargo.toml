@@ -10,5 +10,5 @@ description = "Tier 2 storage adapter bridging grimoire-core split transactions 
 
 [dependencies]
 grimoire-core = { path = "../grimoire-core" }
-tapestry-store = { path = "../../../tapestry-session-model/crates/tapestry-store" }
-tapestry-opfs = { path = "../../../tapestry-session-model/crates/tapestry-opfs" }
+tapestry-store.workspace = true
+tapestry-opfs.workspace = true

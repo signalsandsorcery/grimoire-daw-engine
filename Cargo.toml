@@ -10,3 +10,16 @@ license = "MIT"
 repository = "https://github.com/signalsandsorcery/grimoire-daw-engine"
 homepage = "https://signalsandsorcery.com/components/grimoire-daw-engine/"
 publish = true
+
+# The other components, each at one commit: the crates of one repository have the same `rev`. To take a newer one, change
+# it here in the pull request that needs it and run `cargo update -p <crate>`; crates/grimoire-web/sampler is a workspace
+# of its own and has its own two.
+[workspace.dependencies]
+cantrips = { git = "https://github.com/signalsandsorcery/cantrips-audio-dsp", rev = "64aee7aaff2bf5b3fd6fc68b833a4644659f6188" }
+familiar-wasm-abi = { git = "https://github.com/signalsandsorcery/familiar-plugin-sdk", rev = "467ee52d3077db04fbe527f4c9aa18b3e87a50ba" }
+leyline = { git = "https://github.com/signalsandsorcery/leyline-audio-graph", rev = "1df4a6a1db2fd95c3249d88b83e158ab8d48995d" }
+procession = { git = "https://github.com/signalsandsorcery/procession-timeline-engine", rev = "0b411bfd99636c452bf22b3fb7ba4255443b9d4c" }
+scriptorium-codec = { git = "https://github.com/signalsandsorcery/scriptorium-audio-media", rev = "b49d50f63a9a1dd6a39b233e27c856cecefde29f" }
+summoner-web = { git = "https://github.com/signalsandsorcery/summoner-plugin-host", rev = "a837e252ec54ff05d0cf0c2b1b8b9a1faef425cc" }
+tapestry-opfs = { git = "https://github.com/signalsandsorcery/tapestry-session-model", rev = "dcded41d8acd9701c22403181448de10bef6ebdc" }
+tapestry-store = { git = "https://github.com/signalsandsorcery/tapestry-session-model", rev = "dcded41d8acd9701c22403181448de10bef6ebdc" }

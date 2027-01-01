@@ -9,10 +9,4 @@
 # `cargo update -p <crate>` if the sibling's own dependencies changed (here and in crates/grimoire-web/sampler, which
 # has its own Cargo.lock).
 
-cantrips-audio-dsp 64aee7aaff2bf5b3fd6fc68b833a4644659f6188
-familiar-plugin-sdk 467ee52d3077db04fbe527f4c9aa18b3e87a50ba
-leyline-audio-graph 1df4a6a1db2fd95c3249d88b83e158ab8d48995d
-procession-timeline-engine 0b411bfd99636c452bf22b3fb7ba4255443b9d4c
-scriptorium-audio-media b49d50f63a9a1dd6a39b233e27c856cecefde29f
-summoner-plugin-host a837e252ec54ff05d0cf0c2b1b8b9a1faef425cc
-tapestry-session-model dcded41d8acd9701c22403181448de10bef6ebdc
+# None now: the other components are git dependencies, each with its commit, in Cargo.toml.

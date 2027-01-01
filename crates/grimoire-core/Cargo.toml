@@ -16,7 +16,7 @@ description = "The core of a DAW engine, without threads or devices of its own: 
 orrery-time = "0.4.0"
 
 [dev-dependencies]
-familiar-wasm-abi = { path = "../../../familiar-plugin-sdk/crates/familiar-wasm-abi" }
-leyline = { path = "../../../leyline-audio-graph/crates/leyline" }
-procession = { path = "../../../procession-timeline-engine/crates/procession" }
-summoner-web = { path = "../../../summoner-plugin-host/crates/summoner-web" }
+familiar-wasm-abi.workspace = true
+leyline.workspace = true
+procession.workspace = true
+summoner-web.workspace = true
